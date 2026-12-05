@@ -1,0 +1,13 @@
+# KRYPT MEDIA DOWNLOADER — Python backend dependencies
+# Pinned to 0.115.6: the full test suite passes against it. 0.165.1
+# was recorded as broken on 4 Dec 2026 (telemetry crash on every
+# request) but later re-tested working in a clean venv; the suite
+# was never re-run against it, so the pin stays conservative.
+fastapi==0.115.6
+uvicorn[standard]>=0.30
+yt-dlp>=2024.1.1
+yt-dlp-ejs==0.8.0
+curl-cffi>=0.10
+imageio-ffmpeg>=0.5.1
+httpx>=0.27
+pytest>=8.0

@@ -1,0 +1,52 @@
+# KRYPT MEDIA DOWNLOADER API — Render Blueprint.
+#
+# Deploy: in the Render dashboard, "New +" -> "Blueprint" and
+# point it at https://github.com/lux-krypt/krypt-media-api (or
+# "New +" -> "Web Service" and pick the repo manually — the same
+# build/start commands and env vars apply).
+#
+# Notes (verified against Render's docs, 5 Dec 2026):
+# - `runtime: python` is the native Python environment (the old
+#   `env: python` field is deprecated). `runtime.txt` is NOT a
+#   Render mechanism — the Python version is pinned with
+#   PYTHON_VERSION (fully qualified, e.g. "3.12.0") or a
+#   .python-version file; both are set here to the same value.
+# - `plan: free` must be written explicitly: omitting it defaults
+#   to a paid plan (0.5c-512mb, $7/mo).
+# - Render sets $PORT (default 10000); the start command must bind
+#   0.0.0.0:$PORT. Render's edge proxy terminates TLS.
+# - RENDER_EXTERNAL_URL is set automatically by Render (the
+#   service's public onrender.com URL) — do NOT declare it here;
+#   the self-ping task reads it from the environment.
+# - KRYPT_API_KEY has sync: false, so Render prompts for its value
+#   during the initial Blueprint creation. It must be the SAME
+#   value the website's Vercel proxy holds (generate with:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))").
+#   sync: false vars are only prompted at initial creation — on
+#   later Blueprint updates they are ignored, so rotate the key
+#   manually in the dashboard.
+# - healthCheckPath: /ping — cheap, unauthenticated, any 2xx/3xx
+#   counts as healthy. /api/health/ready is the deeper readiness
+#   probe (Docker HEALTHCHECK uses it); Render uses /ping.
+# - Free tier: 0.1 CPU, 512 MB RAM, single instance, ephemeral
+#   filesystem (no persistent disk), spins down after 15 min
+#   without traffic. The self-ping task (every 14 min) keeps the
+#   service warm — one always-awake service uses ~744 of the 750
+#   free instance hours per month, so it just fits. See README.md
+#   "Render free-tier notes" for the tunables (download cap, disk
+#   guard, concurrency) and the service-initiated-traffic warning.
+services:
+  - type: web
+    name: krypt-media-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn krypt.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ping
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.0"
+      - key: KRYPT_ENV
+        value: production
+      - key: KRYPT_API_KEY
+        sync: false
