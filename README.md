@@ -17,22 +17,23 @@ Docker is supported for local development — see
 
 ## Endpoints
 
-All endpoints are under `/api` except `/ping`. Every non-health
-endpoint requires a valid API key in the `X-KRYPT-Api-Key`
-header (see [Security](#security)); missing or wrong key → `401`.
+All endpoints are under `/api` except `/ping`. The API is
+public: no API key, no login, no registration — copy the base
+URL and call it directly from any website. CORS allows all
+origins by default.
 
-| Method | Path | Auth | Description |
-| ------ | ---- | ---- | ----------- |
-| GET | `/ping` | open | Minimal liveness probe → `{"status": "ok"}`. Render's health check and the self-ping task hit this. No yt-dlp/disk work. |
-| GET | `/api/health` | open | Engine status: yt-dlp + FFmpeg versions, uptime, free disk, active downloads, job counts, `authEnabled`. Metadata only. |
-| GET | `/api/health/live` | open | `{"live": true}` while the process responds. |
-| GET | `/api/health/ready` | open | `{"ready": true, "checks": {...}}` only when the worker can serve (yt-dlp, FFmpeg, writable temp dir, enough free disk); otherwise 503. Docker HEALTHCHECK uses this. |
-| GET | `/api/platforms` | key | Platform registry with verified availability. |
-| POST | `/api/extract` | key | `{"url"}` → structured media info (title, formats, qualities) without downloading. |
-| GET | `/api/download` | key | `?url=&formatId=&title=&mode=download\|preview` — streams the chosen format synchronously (best MP4, a quality id, or `audio` → MP3). |
-| POST | `/api/jobs` | key | `{"url", "formatId?", "title?"}` → `202 {"jobId", "status": "queued"}`. |
-| GET | `/api/jobs/{id}` | key | Job status + progress (0–100). |
-| GET | `/api/jobs/{id}/download` | key | Streams the finished job's file once, then deletes it (a later status check answers 404). |
+| Method | Path | Description |
+| ------ | ---- | ----------- |
+| GET | `/ping` | Minimal liveness probe → `{"status": "ok"}`. Render's health check and the self-ping task hit this. No yt-dlp/disk work. |
+| GET | `/api/health` | Engine status: yt-dlp + FFmpeg versions, uptime, free disk, active downloads, job counts. Metadata only. |
+| GET | `/api/health/live` | `{"live": true}` while the process responds. |
+| GET | `/api/health/ready` | `{"ready": true, "checks": {...}}` only when the worker can serve (yt-dlp, FFmpeg, writable temp dir, enough free disk); otherwise 503. Docker HEALTHCHECK uses this. |
+| GET | `/api/platforms` | Platform registry with verified availability. |
+| POST | `/api/extract` | `{"url"}` → structured media info (title, formats, qualities) without downloading. |
+| GET | `/api/download` | `?url=&formatId=&title=&mode=download\|preview` — streams the chosen format synchronously (best MP4, a quality id, or `audio` → MP3). |
+| POST | `/api/jobs` | `{"url", "formatId?", "title?"}` → `202 {"jobId", "status": "queued"}`. |
+| GET | `/api/jobs/{id}` | Job status + progress (0–100). |
+| GET | `/api/jobs/{id}/download` | Streams the finished job's file once, then deletes it (a later status check answers 404). |
 
 Errors are JSON: `{"error": {"code": "...", "message": "..."}}`
 with honest codes (`UNSUPPORTED_PLATFORM`, `INVALID_URL`,
@@ -45,25 +46,25 @@ Failures never return fabricated results.
 Open the API root in a browser — `https://krypt-media-api.onrender.com/`
 — for the minimal Lux Media API landing page: the base endpoint with a
 copy button, short how-to-use steps with one curl example, and an
-interactive tester (paste a video URL and your API key; it extracts,
-creates a job, polls until done, and gives you the download URL). The
-page is a single self-contained file (`static/index.html`, no external
-assets) served by `GET /`.
+interactive tester (paste a video URL; it extracts, creates a
+job, polls until done, and gives you the download URL — no key
+needed). The page is a single self-contained file
+(`static/index.html`, no external assets) served by `GET /`.
 
 ## Quick start (local)
 
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env   # then set KRYPT_API_KEY (see below)
+cp .env.example .env   # optional — all defaults work as-is
 .venv/bin/uvicorn krypt.app:app --host 127.0.0.1 --port 8000
 curl http://127.0.0.1:8000/ping
 # {"status": "ok"}
-curl http://127.0.0.1:8000/api/platforms -H "X-KRYPT-Api-Key: <key>"
+curl http://127.0.0.1:8000/api/platforms
+# -> 200, the platform registry (no key needed)
 ```
 
-The app refuses to start without `KRYPT_API_KEY` (fail-closed) —
-see [API key](#api-key).
+The app starts with no configuration — there is no key to set.
 
 ## Configuration
 
@@ -72,11 +73,10 @@ defaults (see `.env.example` and `krypt/config.py`):
 
 | Variable | Default | Notes |
 | -------- | ------- | ----- |
-| `KRYPT_API_KEY` | — (required) | Shared secret, min 32 chars. See below. |
 | `RENDER_EXTERNAL_URL` | — (empty) | Public URL of this service. Render sets it automatically; self-ping only runs when it is set. |
 | `KRYPT_SELF_PING_INTERVAL_S` | `840` (14 min) | Self-ping interval in seconds. |
 | `KRYPT_ENV` | `production` | `development` also allows local origins through CORS. |
-| `CORS_ORIGINS` | — (empty) | Comma-separated exact origins. Empty = same-origin only. |
+| `CORS_ORIGINS` | `["*"]` (all origins) | Comma-separated exact origins. Unset/empty = allow all origins. Set it to narrow access. |
 | `KRYPT_MAX_DOWNLOAD_MB` | `400` | Download size cap (MB). |
 | `KRYPT_EXTRACT_TIMEOUT_S` | `30` | Extraction timeout (s). |
 | `KRYPT_DOWNLOAD_TIMEOUT_S` | `600` | Download timeout (s). |
@@ -89,26 +89,6 @@ defaults (see `.env.example` and `krypt/config.py`):
 | `KRYPT_JOB_TTL_SECONDS` | `1800` | Job lifetime (s). |
 | `KRYPT_MIN_FREE_MB` | `1024` | Min free temp-disk space (MB) or downloads answer 507. |
 
-### API key
-
-Generate your own — never reuse a test or example value, never
-share it, never commit it:
-
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(32))"
-```
-
-Set the **same** value in two places: this API's environment
-(Render dashboard, or `.env` locally) and the Vercel project
-settings, where the website's proxy holds it. The backend
-refuses to start without a key of at least 32 characters.
-
-**Rotation:** generate a new key, set it in both places, restart
-this service. The old key stops working on restart; in-flight
-jobs are unaffected (the key only gates access, it is not tied
-to a job). The proxy reads its key per request, so it needs no
-redeploy.
-
 ## Deploy on Render
 
 `render.yaml` (Render Blueprint) is the deployment definition:
@@ -116,30 +96,23 @@ redeploy.
 1. In the Render dashboard: **New + → Blueprint**, point it at
    `https://github.com/lux-krypt/krypt-media-api` (or create the
    web service manually with the same build/start commands and
-   env vars).
-2. Render prompts for `KRYPT_API_KEY` during the initial
-   Blueprint creation (it is declared `sync: false`). Paste the
-   generated key. (`sync: false` vars are only prompted at
-   initial creation — later changes go in the dashboard's
-   Environment tab.)
-3. Render builds (`pip install -r requirements.txt`) and starts
+   env vars). There is no key to set — the API is public.
+2. Render builds (`pip install -r requirements.txt`) and starts
    the service (`uvicorn krypt.app:app --host 0.0.0.0 --port $PORT`),
    then gates traffic on the health check (`GET /ping` → 200).
-4. Confirm it is live:
+3. Confirm it is live:
    ```bash
    curl https://krypt-media-api.onrender.com/ping
    # {"status": "ok"}
-   curl https://krypt-media-api.onrender.com/api/platforms \
-     -H "X-KRYPT-Api-Key: <key>"        # -> 200
    curl https://krypt-media-api.onrender.com/api/platforms
-   # -> 401
+   # -> 200, the platform registry (no key needed)
    ```
-5. `RENDER_EXTERNAL_URL` is set automatically by Render to the
+4. `RENDER_EXTERNAL_URL` is set automatically by Render to the
    service's public URL — no action needed. (If it is ever
    empty, self-ping stays disabled and the service will sleep
    after 15 idle minutes; see [Self-ping](#self-ping).)
-6. Set the same `KRYPT_API_KEY` in the Vercel project settings
-   for the website's proxy (task 2).
+5. The website connects to this API directly (task 2) — no key,
+   no proxy needed; it just uses the base URL.
 
 Python version: pinned to **3.12.0** via `PYTHON_VERSION` in
 `render.yaml` and the `.python-version` file. (Note: `runtime.txt`
@@ -220,32 +193,25 @@ if (process.env.RENDER_EXTERNAL_URL) {
 ## How the website connects
 
 Task 2 (separate): the KRYPT MEDIA DOWNLOADER website (Vercel)
-connects to this API through its Vercel proxy function
-(`api/proxy.py` in the website project). The browser calls
-`/api/*` on the website's own origin; the proxy injects the
-`X-KRYPT-Api-Key` header server-side and forwards the request
-to this service's `RENDER_EXTERNAL_URL`. The browser never sees
-the key, and this API never needs to allow the website's origin
-in CORS for that path (same-origin for the browser). Direct
-browser-to-API calls are not the intended path — they would
-answer 401, because the browser holds no key.
+connects to this API directly. The browser calls the API's
+endpoints from the website's own pages — CORS allows all
+origins by default, and there is no key, no proxy, and no
+login involved. Any other website can do the same: copy the
+base URL and send requests.
 
 ## Security
 
-- **API key (the only gate):** every non-health endpoint
-  requires `X-KRYPT-Api-Key`, compared in constant time.
-  Missing/invalid → 401 with a generic error. The app refuses
-  to start without a key ≥ 32 chars (fail-closed, no dev
-  bypass). The key lives only in server-side environments
-  (Render dashboard, Vercel dashboard) — never in frontend JS.
-- **CORS is not authentication:** `CORS_ORIGINS` is an
-  exact-origin allowlist (same-origin only by default). It is a
-  browser convenience; it cannot stop direct calls (curl,
-  scripts, other servers). The key does that.
+- **Public by design:** no API key, no login, no registration.
+  Anyone may call the API directly. There is no credential to
+  leak, rotate, or steal.
+- **CORS is not authentication:** `CORS_ORIGINS` defaults to
+  allowing all origins (`*`) so any website can call the API
+  from a browser. It is a browser convenience; it cannot stop
+  direct calls (curl, scripts, other servers). The rate limits
+  do that.
 - **Rate limits** (per IP, per minute): extract 20, download 5,
-  job status 180. Unauthenticated requests consume budget, and
-  `X-Forwarded-For` is trusted only when the request carries a
-  valid key (the key authenticates the proxy) — spoofing a
+  job status 180. `X-Forwarded-For` is never trusted — rate
+  limiting always keys on the direct peer IP, so spoofing a
   fresh forwarded IP cannot buy a fresh bucket.
 - **Request-size limits:** POST `/api/*` bodies over 64 KiB →
   413 (streamed bodies counted too); URL cap 2048 chars;
@@ -258,7 +224,7 @@ answer 401, because the browser holds no key.
   100-job store cap, temp-file janitor (60 s sweep).
 - **Cleanup:** temp files are deleted after serving, on job
   expiry, and by the janitor; a job's file is served exactly
-  once. Error responses never leak tracebacks, paths, or the key.
+  once. Error responses never leak tracebacks or paths.
 - **No logins, no cookies, no DRM bypass:** only public content
   is ever fetched.
 
@@ -279,23 +245,22 @@ docker-ignored).
 ## Tests
 
 ```bash
-# Unit + auth (no network):
-.venv/bin/python -m pytest tests/test_unit.py tests/test_auth.py tests/test_ping.py -q
+# Unit + public (no network):
+.venv/bin/python -m pytest tests/test_unit.py tests/test_ping.py tests/test_public.py -q
 # Live (real platform access; slow, ~6 min):
 RUN_LIVE_TESTS=1 KRYPT_MIN_FREE_MB=100 \
   .venv/bin/python -m pytest tests/test_live.py -q
 ```
 
-`tests/conftest.py` sets an obviously fake test key before any
-`krypt.*` import (the backend refuses to start without one).
-Production keys must be generated, never copied from tests.
+The API is public, so the tests need no key — nothing to set
+up before running them.
 
 ## Project layout
 
 ```
 krypt-media-api/
 ├── krypt/                 # FastAPI app (the API)
-│   ├── app.py             # routes, auth, rate limits, lifespan
+│   ├── app.py             # routes, rate limits, lifespan
 │   ├── config.py          # env-var config (incl. self-ping)
 │   ├── selfping.py        # Render self-ping background task
 │   ├── downloader.py      # yt-dlp download engine
@@ -303,7 +268,7 @@ krypt-media-api/
 │   ├── platforms.py       # platform registry
 │   ├── jobs.py            # in-memory job store
 │   └── tempstore.py       # temp-dir registry + janitor
-├── tests/                 # unit (41), auth (12), ping (10), live (11)
+├── tests/                 # unit (41), public (10), ping (10), live (11)
 ├── render.yaml            # Render Blueprint (native Python, free)
 ├── .python-version        # Python 3.12.0
 ├── requirements.txt       # pinned: fastapi 0.115.6, yt-dlp-ejs 0.8.0

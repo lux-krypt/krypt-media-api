@@ -3,19 +3,13 @@
 # this image is for local development and for hosts that run
 # Docker. The FastAPI downloader worker: Python + yt-dlp +
 # system FFmpeg (installed via apt, so no 165 MB imageio-ffmpeg
-# binary is bundled). The website talks to this service ONLY
-# through its Vercel proxy, which injects the API key
-# server-side — the browser never calls this service directly,
-# and this image never bakes the key in (KRYPT_API_KEY comes
-# from the runtime environment; .env is docker-ignored).
+# binary is bundled). The API is public — no API key, no login:
+# any website may call it directly, and this image needs no
+# secrets at runtime (.env is docker-ignored).
 #
 # Build & run:
 #   docker build -t krypt-media-api .
 #   docker run -p 8000:8000 --env-file .env krypt-media-api
-# Or with compose (see the workspace's docker-compose.yml for
-# the equivalent service definition):
-#   KRYPT_API_KEY=<key> docker run -p 8000:8000 \
-#     -e KRYPT_API_KEY krypt-media-api
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

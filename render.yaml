@@ -18,13 +18,10 @@
 # - RENDER_EXTERNAL_URL is set automatically by Render (the
 #   service's public onrender.com URL) — do NOT declare it here;
 #   the self-ping task reads it from the environment.
-# - KRYPT_API_KEY has sync: false, so Render prompts for its value
-#   during the initial Blueprint creation. It must be the SAME
-#   value the website's Vercel proxy holds (generate with:
-#   python -c "import secrets; print(secrets.token_urlsafe(32))").
-#   sync: false vars are only prompted at initial creation — on
-#   later Blueprint updates they are ignored, so rotate the key
-#   manually in the dashboard.
+# - The API is public: no API key, no login. There is no
+#   KRYPT_API_KEY env var to set — anyone may call the API
+#   directly. If one is still set in the dashboard from an
+#   earlier setup, the app ignores it.
 # - healthCheckPath: /ping — cheap, unauthenticated, any 2xx/3xx
 #   counts as healthy. /api/health/ready is the deeper readiness
 #   probe (Docker HEALTHCHECK uses it); Render uses /ping.
@@ -48,5 +45,3 @@ services:
         value: "3.12.0"
       - key: KRYPT_ENV
         value: production
-      - key: KRYPT_API_KEY
-        sync: false
