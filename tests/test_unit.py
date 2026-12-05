@@ -236,7 +236,7 @@ def test_config_defaults():
         assert var not in os.environ, var
     assert config.KRYPT_MAX_DOWNLOAD_MB == 400
     assert config.MAX_BYTES == 400 * 1024 * 1024
-    assert config.KRYPT_EXTRACT_TIMEOUT_S == 30
+    assert config.KRYPT_EXTRACT_TIMEOUT_S == 90
     assert config.KRYPT_DOWNLOAD_TIMEOUT_S == 600
     assert config.KRYPT_MAX_CONCURRENT_DOWNLOADS == 2
     assert config.KRYPT_MAX_CONCURRENT_EXTRACTS == 4
