@@ -3,1068 +3,545 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KRYPT MEDIA DOWNLOADER API — Documentation</title>
-<meta name="description" content="Documentation and testing interface for the KRYPT MEDIA DOWNLOADER API: extract and download public media from YouTube, TikTok, Instagram, Facebook, X, Pinterest, Reddit, Snapchat, Vimeo and Dailymotion.">
+<title>Lux Media API</title>
 <style>
-  :root{
-    --bg:#050505;
-    --surface:rgba(255,255,255,.035);
-    --surface-2:rgba(255,255,255,.06);
-    --border:rgba(255,255,255,.09);
-    --border-2:rgba(255,255,255,.18);
-    --text:#f2f2f2;
-    --muted:#9d9d9d;
-    --dim:#6e6e6e;
-    --code-bg:#0b0b0b;
-    --radius:16px;
-    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-    --mono:ui-monospace,"SF Mono","Cascadia Code",Menlo,Consolas,"Liberation Mono",monospace;
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: #000;
+    background-image: radial-gradient(900px 420px at 50% -8%, rgba(255,255,255,0.07), transparent 65%);
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
   }
-  *{box-sizing:border-box}
-  html{scroll-behavior:smooth}
-  body{
-    margin:0;background:var(--bg);color:var(--text);
-    font-family:var(--font);font-size:15.5px;line-height:1.65;
-    -webkit-font-smoothing:antialiased;
-  }
-  a{color:var(--text)}
-  code,pre,.mono{font-family:var(--mono)}
-  .wrap{max-width:1060px;margin:0 auto;padding:0 20px 80px}
-  section{scroll-margin-top:84px}
+  .mono, code, pre, input, .terminal { font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 36px 16px 56px; }
 
-  /* ---------- header ---------- */
-  header{padding:44px 0 8px}
-  .wordmark{font-size:13px;letter-spacing:.34em;font-weight:800;color:var(--muted)}
-  .wordmark b{color:var(--text);font-weight:800}
-  h1{font-size:clamp(28px,5vw,42px);line-height:1.15;margin:14px 0 10px;font-weight:750;letter-spacing:-.02em}
-  .lede{color:var(--muted);max-width:640px;margin:0 0 22px;font-size:16px}
-  .baseurl{
-    display:flex;flex-wrap:wrap;gap:10px;align-items:center;
-    background:var(--surface);border:1px solid var(--border);
-    border-radius:12px;padding:12px 16px;backdrop-filter:blur(12px);
-  }
-  .baseurl .lbl{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:var(--dim);font-weight:700}
-  .baseurl code{font-size:13.5px;word-break:break-all}
-  .baseurl .prod{color:var(--muted);font-size:13px}
-  .baseurl .prod code{color:var(--text)}
+  /* Header — typographic wordmark only */
+  header { text-align: center; margin-bottom: 26px; }
+  .wordmark { font-size: 30px; font-weight: 800; letter-spacing: .14em; line-height: 1.1; }
+  .wordmark span { font-weight: 300; }
+  .tagline { margin: 10px 0 0; color: #9a9a9a; font-size: 14px; letter-spacing: .02em; }
 
-  /* ---------- sticky nav ---------- */
-  nav{
-    position:sticky;top:0;z-index:20;margin:26px -20px 0;padding:10px 20px;
-    background:rgba(5,5,5,.82);backdrop-filter:blur(14px);
-    border-bottom:1px solid var(--border);
-    display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;
+  /* Glass — one shared style for cards, inputs, buttons, panels */
+  .glass {
+    background: rgba(255,255,255,0.045);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 18px;
+    backdrop-filter: blur(16px) saturate(1.2);
+    -webkit-backdrop-filter: blur(16px) saturate(1.2);
+    box-shadow: 0 10px 40px rgba(0,0,0,0.55);
   }
-  nav::-webkit-scrollbar{display:none}
-  nav a{
-    flex:0 0 auto;text-decoration:none;color:var(--muted);
-    font-size:13px;font-weight:600;padding:7px 12px;border-radius:999px;
-    border:1px solid transparent;white-space:nowrap;
+  section.card { padding: 20px; margin-bottom: 16px; }
+  h2 {
+    margin: 0 0 6px;
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
   }
-  nav a:hover{color:var(--text);border-color:var(--border-2)}
+  p.muted { margin: 0 0 14px; color: #9a9a9a; font-size: 14px; line-height: 1.6; }
+  .note { margin: 10px 0 0; color: #9a9a9a; font-size: 12.5px; line-height: 1.6; }
 
-  /* ---------- sections ---------- */
-  h2{font-size:21px;font-weight:700;letter-spacing:-.01em;margin:56px 0 6px}
-  .sec-sub{color:var(--muted);margin:0 0 20px;max-width:680px}
-  h3{font-size:15.5px;font-weight:700;margin:0 0 8px}
-  .card{
-    background:var(--surface);border:1px solid var(--border);
-    border-radius:var(--radius);padding:22px;
-    backdrop-filter:blur(12px);margin-bottom:16px;
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: stretch; }
+  .field {
+    flex: 1 1 220px;
+    min-width: 0;
+    background: rgba(0,0,0,0.45);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px;
+    padding: 12px 14px;
+    color: #fff;
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .card p{margin:0 0 12px;color:var(--muted)}
-  .card p:last-child{margin-bottom:0}
-  .card p b,.card li b{color:var(--text)}
-  .card ul{margin:0 0 12px;padding-left:20px;color:var(--muted)}
-  .card li{margin-bottom:6px}
-  .card li:last-child{margin-bottom:0}
-  .note{
-    border-left:2px solid var(--border-2);padding:2px 0 2px 14px;
-    color:var(--muted);font-size:14px;margin:14px 0 0;
+  input[type="text"], input[type="url"], input[type="password"] {
+    width: 100%;
+    background: rgba(0,0,0,0.45);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px;
+    padding: 12px 14px;
+    color: #fff;
+    font-size: 14px;
+    outline: none;
   }
-  .note b{color:var(--text)}
+  input::placeholder { color: #6f6f6f; }
+  input:focus {
+    border-color: rgba(255,255,255,0.4);
+    box-shadow: 0 0 0 3px rgba(255,255,255,0.06);
+  }
+  input[readonly] { color: #d8d8d8; }
+  label {
+    display: block;
+    margin: 14px 0 6px;
+    color: #9a9a9a;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+  label:first-of-type { margin-top: 0; }
 
-  /* ---------- status ---------- */
-  .status-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:16px}
-  .status-pill{
-    display:inline-flex;align-items:center;gap:8px;
-    border:1px solid var(--border-2);border-radius:999px;
-    padding:6px 14px;font-size:13px;font-weight:700;letter-spacing:.02em;
+  .btn {
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 12px;
+    color: #fff;
+    padding: 11px 18px;
+    font-size: 14px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: background .15s ease, border-color .15s ease, transform .05s ease;
   }
-  .dot{width:9px;height:9px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.14)}
-  .dot.down{background:transparent;border:1.5px solid var(--dim);box-shadow:none}
-  .status-meta{color:var(--dim);font-size:13px}
-  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-  .stat{
-    background:var(--surface);border:1px solid var(--border);
-    border-radius:12px;padding:14px 16px;backdrop-filter:blur(10px);
-  }
-  .stat .k{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:700;margin-bottom:4px}
-  .stat .v{font-size:16px;font-weight:650;word-break:break-word}
-  .stat .v small{color:var(--muted);font-weight:500;font-size:12.5px}
-  .btn{
-    appearance:none;border:1px solid var(--border-2);background:transparent;color:var(--text);
-    font:inherit;font-size:13.5px;font-weight:650;padding:8px 16px;border-radius:999px;cursor:pointer;
-  }
-  .btn:hover{background:var(--surface-2)}
-  .btn.primary{background:#fff;color:#000;border-color:#fff}
-  .btn.primary:hover{background:#e8e8e8}
-  .btn:disabled{opacity:.45;cursor:default}
+  .btn:hover { background: rgba(255,255,255,0.12); border-color: rgba(255,255,255,0.28); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-block { width: 100%; padding: 13px; font-size: 15px; margin-top: 18px; }
+  .btn-small { padding: 7px 12px; font-size: 12.5px; border-radius: 10px; }
 
-  /* ---------- endpoints ---------- */
-  .ep{margin-bottom:16px}
-  .ep-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px}
-  .method{
-    font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.04em;
-    padding:4px 10px;border-radius:6px;flex:0 0 auto;
+  .keyrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
+  .remember {
+    display: flex; align-items: center; gap: 8px;
+    margin: 0; color: #9a9a9a; font-size: 13px;
+    letter-spacing: 0; text-transform: none; font-weight: 400; cursor: pointer;
   }
-  .method.get{background:#fff;color:#000}
-  .method.post{background:transparent;color:#fff;border:1px solid #fff}
-  .ep-path{font-family:var(--mono);font-size:14.5px;font-weight:650;word-break:break-all}
-  .auth-tag{
-    font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
-    color:var(--muted);border:1px solid var(--border-2);border-radius:999px;padding:3px 9px;
-  }
-  .ep p{margin:0 0 14px;color:var(--muted)}
-  .ep p b{color:var(--text)}
-  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:0 0 14px}
-  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
-  th{color:var(--dim);font-size:11px;letter-spacing:.12em;text-transform:uppercase;font-weight:700}
-  td{color:var(--muted)}
-  td:first-child{color:var(--text);font-family:var(--mono);font-size:12.5px;white-space:nowrap}
-  td code{color:var(--text);font-size:12.5px}
-  .table-wrap{overflow-x:auto;margin:0 -4px;padding:0 4px}
-  .ex-label{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:700;margin:16px 0 6px}
-  pre{
-    margin:0;background:var(--code-bg);border:1px solid var(--border);
-    border-radius:12px;padding:14px 16px;overflow-x:auto;
-    font-size:12.5px;line-height:1.6;color:#d8d8d8;white-space:pre;
-  }
-  pre.json{white-space:pre}
-  .badge{
-    display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;
-    border:1px solid var(--border-2);border-radius:999px;padding:2px 9px;text-transform:uppercase;
-  }
-  .badge.verified{background:#fff;color:#000;border-color:#fff}
-  .badge.limited{color:var(--muted)}
+  .remember input { accent-color: #fff; width: 15px; height: 15px; margin: 0; }
 
-  /* ---------- tester ---------- */
-  .tester-grid{display:grid;grid-template-columns:1fr;gap:16px}
-  .field{margin-bottom:14px}
-  .field label{display:block;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-bottom:6px}
-  .field label .opt{color:var(--dim);font-weight:500;text-transform:none;letter-spacing:0}
-  input[type=text],input[type=password],select,textarea{
-    width:100%;background:#0c0c0c;border:1px solid var(--border-2);color:var(--text);
-    font:inherit;font-size:14px;padding:10px 12px;border-radius:10px;outline:none;
+  ol.steps { margin: 0 0 16px; padding-left: 20px; color: #ddd; font-size: 14px; line-height: 1.7; }
+  ol.steps li { margin-bottom: 6px; }
+  ol.steps code, p code {
+    font-size: 12.5px; background: rgba(255,255,255,0.07);
+    padding: 2px 6px; border-radius: 6px; color: #fff;
   }
-  input:focus,select:focus,textarea:focus{border-color:#fff}
-  select{appearance:none}
-  .hint{font-size:12.5px;color:var(--dim);margin-top:6px}
-  .checkrow{display:flex;align-items:flex-start;gap:9px;margin:4px 0 14px;font-size:13.5px;color:var(--muted);cursor:pointer}
-  .checkrow input{margin-top:3px;accent-color:#fff}
-  .result{margin-top:6px}
-  .result .status-line{
-    display:flex;flex-wrap:wrap;gap:10px;align-items:center;
-    font-family:var(--mono);font-size:13px;margin-bottom:10px;
+  .codehead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .codehead span { color: #9a9a9a; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; font-weight: 600; }
+  pre.code, pre.json {
+    margin: 0; padding: 14px;
+    background: rgba(0,0,0,0.45);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px;
+    color: #e8e8e8; font-size: 12.5px; line-height: 1.65;
+    overflow-x: auto; white-space: pre;
   }
-  .status-code{font-weight:700;padding:3px 10px;border-radius:6px;background:#fff;color:#000}
-  .status-code.err{background:transparent;color:#fff;border:1px solid #fff}
-  .kv{font-family:var(--mono);font-size:12px;color:var(--muted);word-break:break-all}
-  .kv b{color:var(--text);font-weight:600}
-  .hidden{display:none}
+  pre.json { max-height: 320px; overflow-y: auto; margin-top: 8px; }
+  .reslabel {
+    margin: 16px 0 0; color: #9a9a9a; font-size: 12px;
+    letter-spacing: .08em; text-transform: uppercase; font-weight: 600;
+  }
 
-  /* ---------- examples ---------- */
-  .seg{display:inline-flex;border:1px solid var(--border-2);border-radius:999px;padding:3px;gap:2px;margin-bottom:14px}
-  .seg button{
-    appearance:none;border:0;background:transparent;color:var(--muted);
-    font:inherit;font-size:13px;font-weight:650;padding:6px 14px;border-radius:999px;cursor:pointer;
+  .terminal {
+    margin-top: 18px;
+    background: rgba(0,0,0,0.65);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px;
+    padding: 12px 14px;
+    font-size: 12.5px; line-height: 1.75; color: #e8e8e8;
+    max-height: 260px; overflow-y: auto;
+    white-space: pre-wrap; word-break: break-word;
   }
-  .seg button.on{background:#fff;color:#000}
-  .code-head{display:flex;justify-content:space-between;align-items:center;margin:16px 0 6px}
-  .code-head span{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);font-weight:700}
-  .copy{
-    appearance:none;border:1px solid var(--border-2);background:transparent;color:var(--text);
-    font:inherit;font-size:12px;font-weight:650;padding:5px 12px;border-radius:999px;cursor:pointer;
+  .terminal .ttime { color: #6f6f6f; }
+  .statuswrap { margin-top: 12px; }
+  .statusbadge {
+    display: inline-block;
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 999px;
+    padding: 7px 13px;
+    font-size: 13px; color: #fff;
   }
-  .copy:hover{background:var(--surface-2)}
+  .statusbadge b { font-weight: 700; }
 
-  /* ---------- errors / limits ---------- */
-  .err-code{font-family:var(--mono);font-size:12.5px;color:var(--text);white-space:nowrap}
-  .steps{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
-  .steps li{
-    border:1px solid var(--border-2);border-radius:999px;padding:7px 14px;
-    font-size:13px;font-weight:600;color:var(--muted);margin:0;
-  }
-  .steps li b{color:var(--text)}
-  .steps li .arr{color:var(--dim);margin-left:8px}
-  footer{margin-top:64px;padding-top:20px;border-top:1px solid var(--border);color:var(--dim);font-size:13px}
+  .credits { text-align: center; color: #9a9a9a; font-size: 13px; letter-spacing: .04em; margin-top: 30px; }
 
-  @media (min-width:760px){
-    .tester-grid{grid-template-columns:340px 1fr;align-items:start}
-    .tester-grid .result{margin-top:0}
-  }
-  @media (max-width:480px){
-    body{font-size:15px}
-    .wrap{padding:0 14px 64px}
-    .card{padding:18px 16px}
-    h2{margin-top:44px}
-    pre{font-size:12px;padding:12px}
-    th,td{padding:7px 8px}
+  @media (max-width: 480px) {
+    .wrap { padding: 28px 12px 44px; }
+    .wordmark { font-size: 25px; }
+    section.card { padding: 16px; }
+    .row .btn { flex: 1 1 auto; }
   }
 </style>
 </head>
 <body>
-<div class="wrap">
+<main class="wrap">
 
   <header>
-    <div class="wordmark"><b>KRYPT</b> MEDIA DOWNLOADER</div>
-    <h1>API Documentation</h1>
-    <p class="lede">Extract and download public media from YouTube, TikTok, Instagram, Facebook, X, Pinterest, Reddit, Snapchat, Vimeo and Dailymotion. Powered by yt-dlp, with FFmpeg for merging and audio conversion. Public content only — no logins, no cookies, no DRM bypass.</p>
-    <div class="baseurl">
-      <span class="lbl">Base URL</span>
-      <code id="baseUrl">…</code>
-      <span class="prod">Production: <code>https://krypt-media-api.onrender.com</code></span>
-    </div>
+    <div class="wordmark">LUX <span>MEDIA API</span></div>
+    <p class="tagline">Extract &amp; download public media.</p>
   </header>
 
-  <nav>
-    <a href="#status">Status</a>
-    <a href="#auth">Authentication</a>
-    <a href="#endpoints">Endpoints</a>
-    <a href="#platforms">Platforms</a>
-    <a href="#tester">Try It Out</a>
-    <a href="#examples">Code Examples</a>
-    <a href="#errors">Errors</a>
-    <a href="#limits">Limits &amp; Usage</a>
-  </nav>
-
-  <!-- ================= STATUS ================= -->
-  <section id="status">
-    <h2>Live API status</h2>
-    <p class="sec-sub">Read directly from this service — <code>/ping</code> and <code>/api/health</code>, refreshed every 30 seconds. If the service is unreachable, this panel says so; it never shows a fake green light.</p>
-    <div class="status-head">
-      <span class="status-pill" id="statusPill"><span class="dot down" id="statusDot"></span><span id="statusText">Checking…</span></span>
-      <span class="status-meta" id="statusMeta"></span>
-      <button class="btn" id="refreshStatus" type="button">Refresh</button>
-    </div>
-    <div class="stats" id="statsGrid">
-      <div class="stat"><div class="k">Uptime</div><div class="v" id="stUptime">—</div></div>
-      <div class="stat"><div class="k">Engine</div><div class="v" id="stEngine">—</div></div>
-      <div class="stat"><div class="k">FFmpeg</div><div class="v" id="stFfmpeg">—</div></div>
-      <div class="stat"><div class="k">Temp disk free</div><div class="v" id="stDisk">—</div></div>
-      <div class="stat"><div class="k">Active downloads</div><div class="v" id="stActive">—</div></div>
-      <div class="stat"><div class="k">Jobs</div><div class="v" id="stJobs">—</div></div>
-      <div class="stat"><div class="k">Platforms</div><div class="v" id="stPlatforms">—</div></div>
-      <div class="stat"><div class="k">Auth</div><div class="v" id="stAuth">—</div></div>
+  <!-- 1. API Endpoint -->
+  <section class="glass card">
+    <h2>API Endpoint</h2>
+    <p class="muted">Connect your website to this base URL.</p>
+    <div class="row">
+      <code id="baseUrl" class="field" title="">—</code>
+      <button id="copyEndpoint" class="btn" type="button">Copy</button>
     </div>
   </section>
 
-  <!-- ================= AUTH ================= -->
-  <section id="auth">
-    <h2>Authentication</h2>
-    <p class="sec-sub">Every endpoint except <code>/ping</code> and <code>/api/health*</code> requires an API key. Health endpoints are open because they expose metadata only.</p>
-    <div class="card">
-      <h3>How it works</h3>
-      <ul>
-        <li>Send the key as a header on every protected request: <code>X-KRYPT-Api-Key: &lt;your key&gt;</code></li>
-        <li>The key is a shared secret held server-side — in Render, under the service's <b>Environment → KRYPT_API_KEY</b>. It is never in client code, never in a URL, and never returned by the API.</li>
-        <li>The app refuses to start without a key of at least <b>32 characters</b> (fail-closed). There is no open or dev bypass.</li>
-        <li>Missing or wrong key → <code>401</code>. The response never hints whether the key was missing or wrong.</li>
-      </ul>
-      <div class="ex-label">Generate a key</div>
-      <pre>python -c "import secrets; print(secrets.token_urlsafe(32))"</pre>
-      <div class="ex-label">Missing / wrong key → 401</div>
-      <pre>{
-  "detail": {
-    "code": "UNAUTHORIZED",
-    "message": "A valid API key is required."
-  }
-}</pre>
-      <p class="note"><b>Note:</b> the 401 body uses a <code>detail</code> object, unlike most other errors in this API, which use an <code>error</code> object. See <a href="#errors">Errors</a>.</p>
+  <!-- 2. How to Use -->
+  <section class="glass card">
+    <h2>How to Use</h2>
+    <ol class="steps">
+      <li>Copy the endpoint above.</li>
+      <li>Send requests with your API key in the <code>X-KRYPT-Api-Key</code> header. Your key lives in Render &rarr; Environment &rarr; <code>KRYPT_API_KEY</code>.</li>
+      <li>Extract a link, then download the result.</li>
+    </ol>
+    <div class="codehead">
+      <span>Example — extract a video</span>
+      <button id="copyCurl" class="btn btn-small" type="button">Copy</button>
     </div>
+    <pre class="code"><code id="curlExample">curl -X POST https://krypt-media-api.onrender.com/api/extract \
+  -H "Content-Type: application/json" \
+  -H "X-KRYPT-Api-Key: YOUR_API_KEY" \
+  -d '{"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"}'</code></pre>
   </section>
 
-  <!-- ================= ENDPOINTS ================= -->
-  <section id="endpoints">
-    <h2>Endpoints</h2>
-    <p class="sec-sub">Ten endpoints. All paths are relative to the base URL above. Responses are JSON unless noted — the two download endpoints stream a file instead.</p>
+  <!-- 3. API Tester -->
+  <section class="glass card">
+    <h2>API Tester</h2>
 
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/ping</span><span class="auth-tag">Open</span></div>
-      <p>Minimal liveness probe. No yt-dlp or disk work, so it answers in milliseconds. Render's health check and the self-ping task hit this endpoint.</p>
-      <div class="ex-label">Response — 200</div>
-      <pre class="json">{
-  "status": "ok"
-}</pre>
+    <label for="videoUrl">Video URL</label>
+    <input id="videoUrl" type="url" value="https://www.youtube.com/watch?v=jNQXAC9IVRw" placeholder="https://www.youtube.com/watch?v=jNQXAC9IVRw" autocomplete="off" spellcheck="false">
+
+    <label for="platform">Platform</label>
+    <input id="platform" type="text" readonly value="YouTube" aria-readonly="true">
+
+    <label for="apiKey">API Key</label>
+    <input id="apiKey" type="password" placeholder="Paste your key from Render → Environment → KRYPT_API_KEY" autocomplete="off" spellcheck="false">
+    <div class="keyrow">
+      <label class="remember"><input id="rememberKey" type="checkbox"> Remember on this device</label>
+      <button id="clearKey" class="btn btn-small" type="button">Clear</button>
     </div>
 
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/health</span><span class="auth-tag">Open</span></div>
-      <p>Engine status: yt-dlp and FFmpeg versions, uptime, free temp disk, active downloads, job counts, platform count, and whether API-key auth is on. Metadata only.</p>
-      <div class="ex-label">Response — 200</div>
-      <pre class="json">{
-  "ok": true,
-  "app": "krypt-media-api",
-  "version": "1.0.0",
-  "engine": "yt-dlp 2026.11.23",
-  "ffmpeg": {
-    "present": true,
-    "source": "system",
-    "version": "7.1.6"
-  },
-  "maxDownloadMB": 400,
-  "uptimeSeconds": 328,
-  "tempFreeMB": 67583,
-  "activeDownloads": 0,
-  "maxConcurrentDownloads": 2,
-  "jobs": {
-    "total": 0,
-    "queued": 0,
-    "working": 0,
-    "done": 0,
-    "error": 0
-  },
-  "platforms": 10,
-  "env": "production",
-  "authEnabled": true
-}</pre>
+    <button id="execute" class="btn btn-block" type="button">Execute</button>
+
+    <div id="terminal" class="terminal" hidden></div>
+
+    <div id="statusWrap" class="statuswrap" hidden>
+      <span class="statusbadge mono">"success": <b id="successVal">"fetching"</b></span>
     </div>
 
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/health/live</span><span class="auth-tag">Open</span></div>
-      <p>Liveness: returns 200 while the process responds at all.</p>
-      <div class="ex-label">Response — 200</div>
-      <pre class="json">{
-  "live": true
-}</pre>
+    <div id="results" hidden>
+      <div class="reslabel">Extract response</div>
+      <pre id="extractJson" class="json"></pre>
+      <div class="reslabel" id="jobLabel" hidden>Job response</div>
+      <pre id="jobJson" class="json" hidden></pre>
     </div>
 
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/health/ready</span><span class="auth-tag">Open</span></div>
-      <p>Readiness: 200 only when this worker can actually serve downloads — yt-dlp importable, FFmpeg found, temp dir writable, enough free disk. Docker HEALTHCHECK uses this endpoint; Render's health check uses the cheaper <code>/ping</code>.</p>
-      <div class="ex-label">Response — 200 (ready)</div>
-      <pre class="json">{
-  "ready": true,
-  "checks": {
-    "yt-dlp": true,
-    "ffmpeg": true,
-    "tempWritable": true,
-    "diskSpace": true
-  }
-}</pre>
-      <div class="ex-label">Response — 503 (not ready)</div>
-      <pre class="json">{
-  "ready": false,
-  "reason": "not ready: diskSpace",
-  "checks": {
-    "yt-dlp": true,
-    "ffmpeg": true,
-    "tempWritable": true,
-    "diskSpace": false
-  }
-}</pre>
-    </div>
-
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/platforms</span><span class="auth-tag">API key</span></div>
-      <p>The platform registry, in display order, with each platform's supported media types, real availability status, and notes from live testing. <code>status</code> is <code>verified</code> (extraction returned real media in testing), <code>limited</code> (extraction sometimes works), or <code>unavailable</code> (extraction did not work — <code>/api/extract</code> then refuses it with 422 instead of faking a result). No platform is currently <code>unavailable</code>.</p>
-      <div class="ex-label">Response — 200 (first two of ten entries)</div>
-      <pre class="json">{
-  "platforms": [
-    {
-      "id": "youtube",
-      "label": "YouTube",
-      "media": ["video"],
-      "status": "verified",
-      "note": "Videos and Shorts. Extraction and download verified live 5 Dec 2026 (19 s video: best-quality download, stale-format rescue and audio all succeeded)."
-    },
-    {
-      "id": "tiktok",
-      "label": "TikTok",
-      "media": ["video"],
-      "status": "limited",
-      "note": "Videos. This sandbox's IP is blocked by TikTok; may work from another network."
-    }
-  ]
-}</pre>
-      <p class="note">The array continues with <b>instagram, facebook, x, pinterest, reddit, snapchat, vimeo, dailymotion</b> in that order. See <a href="#platforms">Platforms</a> for the full registry.</p>
-    </div>
-
-    <div class="card ep">
-      <div class="ep-head"><span class="method post">POST</span><span class="ep-path">/api/extract</span><span class="auth-tag">API key</span></div>
-      <p>Reads a public media link and returns structured info — title, uploader, duration, thumbnail, and the available download formats — <b>without downloading anything</b>. If the platform refuses (private, login-gated, DRM, IP-blocked), the error is reported honestly; a result is never fabricated.</p>
-      <div class="table-wrap"><table>
-        <tr><th>Parameter</th><th>Location</th><th>Required</th><th>Rules</th></tr>
-        <tr><td>url</td><td>JSON body</td><td>Yes</td><td>Media link, max 2048 characters. Must be from a supported platform.</td></tr>
-      </table></div>
-      <div class="ex-label">Request — real test video</div>
-      <pre class="json">{
-  "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"
-}</pre>
-      <div class="ex-label">Response — 200</div>
-      <pre class="json">{
-  "platform": "youtube",
-  "platformLabel": "YouTube",
-  "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
-  "title": "Me at the zoo",
-  "uploader": "jawed",
-  "duration": 19,
-  "thumbnail": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg?sqp=-oaymwEmCOADEOgC8quKqQMa8AEB-AG-AoAC8AGKAgwIABABGFUgWShlMA8=&amp;rs=AOn4CLA9eLBatYv9WbkD4BbZ2Im-biSPTw",
-  "mediaType": "video",
-  "items": [
-    {
-      "id": "jNQXAC9IVRw",
-      "title": "Me at the zoo",
-      "thumbnail": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg?sqp=-oaymwEmCOADEOgC8quKqQMa8AEB-AG-AoAC8AGKAgwIABABGFUgWShlMA8=&amp;rs=AOn4CLA9eLBatYv9WbkD4BbZ2Im-biSPTw",
-      "duration": 19,
-      "mediaType": "video",
-      "formats": [
-        {
-          "id": "best",
-          "label": "Best quality",
-          "ext": "mp4",
-          "type": "video",
-          "width": null,
-          "height": null,
-          "filesize": null,
-          "filesizeLabel": null
-        },
-        {
-          "id": "22",
-          "label": "720p",
-          "ext": "mp4",
-          "type": "video",
-          "width": 1280,
-          "height": 720,
-          "filesize": 533932,
-          "filesizeLabel": "521.4 KB"
-        },
-        {
-          "id": "audio",
-          "label": "Audio only (MP3)",
-          "ext": "mp3",
-          "type": "audio",
-          "width": null,
-          "height": null,
-          "filesize": null,
-          "filesizeLabel": null
-        }
-      ]
-    }
-  ]
-}</pre>
-      <p class="note"><b>Format ids:</b> <code>best</code> is merged best video + best audio as MP4; <code>audio</code> is audio-only MP3; other ids are per-height MP4s (e.g. <code>22</code> = 720p). Format ids rotate between extractions — always use the ids from the latest extract; the download endpoints fall back to <code>best</code> when a stale id is no longer available.</p>
-    </div>
-
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/download</span><span class="auth-tag">API key</span></div>
-      <p>Downloads the chosen format synchronously and streams the file back. <b>This endpoint returns a file, not JSON.</b> The temp file is deleted after the response. Uses one of the two concurrent download slots; if both are busy it answers 429 <code>SERVER_BUSY</code> with <code>Retry-After: 30</code>.</p>
-      <div class="table-wrap"><table>
-        <tr><th>Parameter</th><th>Location</th><th>Required</th><th>Default / rules</th></tr>
-        <tr><td>url</td><td>Query</td><td>Yes</td><td>Media link, max 2048 characters.</td></tr>
-        <tr><td>formatId</td><td>Query</td><td>No</td><td><code>best</code>. Alphanumerics, dash, underscore, plus; max 64 chars. <code>best</code> = best MP4, <code>audio</code> = MP3.</td></tr>
-        <tr><td>mode</td><td>Query</td><td>No</td><td><code>download</code> (attachment) or <code>preview</code> (inline).</td></tr>
-        <tr><td>title</td><td>Query</td><td>No</td><td>Preferred filename base, max 120 characters.</td></tr>
-      </table></div>
-      <div class="ex-label">Request</div>
-      <pre>GET /api/download?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DjNQXAC9IVRw&amp;formatId=best</pre>
-      <div class="ex-label">Response — 200 (file stream)</div>
-      <pre>Content-Type: video/mp4
-Content-Disposition: attachment; filename="Me at the zoo.mp4"</pre>
-    </div>
-
-    <div class="card ep">
-      <div class="ep-head"><span class="method post">POST</span><span class="ep-path">/api/jobs</span><span class="auth-tag">API key</span></div>
-      <p>Starts a background download and returns immediately. Poll <code>GET /api/jobs/{id}</code> until the job is <code>done</code>, then fetch <code>GET /api/jobs/{id}/download</code>. Shares the two download slots with <code>/api/download</code>.</p>
-      <div class="table-wrap"><table>
-        <tr><th>Parameter</th><th>Location</th><th>Required</th><th>Default / rules</th></tr>
-        <tr><td>url</td><td>JSON body</td><td>Yes</td><td>Media link, max 2048 characters.</td></tr>
-        <tr><td>formatId</td><td>JSON body</td><td>No</td><td><code>best</code>. Same rules as <code>/api/download</code>.</td></tr>
-        <tr><td>title</td><td>JSON body</td><td>No</td><td><code>""</code>. Max 120 characters.</td></tr>
-      </table></div>
-      <div class="ex-label">Request</div>
-      <pre class="json">{
-  "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
-  "formatId": "best",
-  "title": ""
-}</pre>
-      <div class="ex-label">Response — 202</div>
-      <pre class="json">{
-  "jobId": "9f2c4a1e8b6d4f3a8c1e5d7b9a0f3c2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f1a2",
-  "status": "queued"
-}</pre>
-    </div>
-
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/jobs/{id}</span><span class="auth-tag">API key</span></div>
-      <p>Job status and progress. <code>stage</code> appears only while the job is <code>working</code>; <code>downloadUrl</code> appears only when it is <code>done</code>. Polling is cheap (an in-memory lookup) and is allowed 180 times per minute per IP.</p>
-      <div class="table-wrap"><table>
-        <tr><th>Parameter</th><th>Location</th><th>Required</th><th>Rules</th></tr>
-        <tr><td>id</td><td>Path</td><td>Yes</td><td>32-character job id returned by <code>POST /api/jobs</code>.</td></tr>
-      </table></div>
-      <div class="ex-label">Response — 200 (working)</div>
-      <pre class="json">{
-  "jobId": "9f2c4a1e8b6d4f3a8c1e5d7b9a0f3c2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f1a2",
-  "status": "working",
-  "progress": 47,
-  "title": "Me at the zoo",
-  "error": null,
-  "stage": "downloading"
-}</pre>
-      <div class="ex-label">Response — 200 (done)</div>
-      <pre class="json">{
-  "jobId": "9f2c4a1e8b6d4f3a8c1e5d7b9a0f3c2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f1a2",
-  "status": "done",
-  "progress": 100,
-  "title": "Me at the zoo",
-  "error": null,
-  "downloadUrl": "/api/jobs/9f2c4a1e8b6d4f3a8c1e5d7b9a0f3c2d4e6f8a0b1c2d3e4f5a6b7c8d9e0f1a2/download"
-}</pre>
-    </div>
-
-    <div class="card ep">
-      <div class="ep-head"><span class="method get">GET</span><span class="ep-path">/api/jobs/{id}/download</span><span class="auth-tag">API key</span></div>
-      <p>Streams the finished job's file. <b>This endpoint returns a file, not JSON, and it works exactly once</b> — the file and the job record are deleted after serving, so a later status check answers 404 <code>JOB_NOT_FOUND</code>. If the job is not finished yet: 409 <code>JOB_NOT_READY</code>. If the job failed: 502 with the job's error. If the file expired: 410 <code>JOB_EXPIRED</code>.</p>
-      <div class="table-wrap"><table>
-        <tr><th>Parameter</th><th>Location</th><th>Required</th><th>Rules</th></tr>
-        <tr><td>id</td><td>Path</td><td>Yes</td><td>32-character job id of a finished job.</td></tr>
-      </table></div>
-      <div class="ex-label">Response — 200 (file stream)</div>
-      <pre>Content-Type: video/mp4
-Content-Disposition: attachment; filename="Me at the zoo.mp4"</pre>
-    </div>
-  </section>
-
-  <!-- ================= PLATFORMS ================= -->
-  <section id="platforms">
-    <h2>Platforms</h2>
-    <p class="sec-sub">The registry, exactly as returned by <code>GET /api/platforms</code>. Statuses reflect real tested extraction outcomes — nothing is marked working without a real test behind it.</p>
-    <div class="card">
-      <div class="table-wrap"><table>
-        <tr><th>Platform</th><th>Media</th><th>Status</th><th>Notes</th></tr>
-        <tr><td>YouTube</td><td>video</td><td><span class="badge verified">Verified</span></td><td>Videos and Shorts. Extraction and download verified live 5 Dec 2026 (19 s video: best-quality download, stale-format rescue and audio all succeeded).</td></tr>
-        <tr><td>TikTok</td><td>video</td><td><span class="badge limited">Limited</span></td><td>Videos. This sandbox's IP is blocked by TikTok; may work from another network.</td></tr>
-        <tr><td>Instagram</td><td>video, image</td><td><span class="badge limited">Limited</span></td><td>Reels, videos and images. Public content only; login-gated content fails honestly. A real image-post extraction was attempted 5 Dec 2026 and failed honestly ('There is no video in this post'); image posts remain unverified.</td></tr>
-        <tr><td>Facebook</td><td>video</td><td><span class="badge limited">Limited</span></td><td>Public videos only; many posts require login.</td></tr>
-        <tr><td>X / Twitter</td><td>video, image</td><td><span class="badge limited">Limited</span></td><td>Videos and images. A real photo-post extraction was attempted 5 Dec 2026 and failed honestly ('No video could be found in this tweet'); image posts unverified.</td></tr>
-        <tr><td>Pinterest</td><td>video, image</td><td><span class="badge limited">Limited</span></td><td>Images and videos; some pins are login-gated.</td></tr>
-        <tr><td>Reddit</td><td>video, image</td><td><span class="badge limited">Limited</span></td><td>Videos and images. No verifiable public post URL found; not yet tested.</td></tr>
-        <tr><td>Snapchat</td><td>video, image</td><td><span class="badge limited">Limited</span></td><td>Public Spotlight/Stories where supported; most content requires login.</td></tr>
-        <tr><td>Vimeo</td><td>video</td><td><span class="badge limited">Limited</span></td><td>Videos. Extraction works via the public player embed, but downloads are unreliable: HLS links expire quickly and some renditions are DRM-protected.</td></tr>
-        <tr><td>Dailymotion</td><td>video</td><td><span class="badge limited">Limited</span></td><td>Videos. The extractor needs browser impersonation (curl-cffi is installed), but the connection is closed from this sandbox; untested elsewhere.</td></tr>
-      </table></div>
-    </div>
-  </section>
-
-  <!-- ================= TESTER ================= -->
-  <section id="tester">
-    <h2>Try It Out</h2>
-    <p class="sec-sub">Send real requests to this service from your browser. Requests go to the same origin as this page. Protected endpoints need your API key — paste it below; it is never sent anywhere except this API, and it is stored on this device only if you tick the box.</p>
-    <div class="tester-grid">
-      <div class="card">
-        <div class="field">
-          <label for="tEndpoint">Endpoint</label>
-          <select id="tEndpoint"></select>
-        </div>
-        <div id="tFields"></div>
-        <div class="field">
-          <label for="tKey">API key <span class="opt">— required for protected endpoints</span></label>
-          <input type="password" id="tKey" placeholder="Paste your key from Render" autocomplete="off" spellcheck="false">
-          <div class="hint">Leave empty to see the honest 401. The key lives in Render under Environment → KRYPT_API_KEY.</div>
-        </div>
-        <label class="checkrow"><input type="checkbox" id="tRemember"> Remember on this device <span style="color:var(--dim)">(stores the key in this browser's local storage)</span></label>
-        <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <button class="btn primary" id="tSend" type="button">Send request</button>
-          <button class="btn" id="tClearKey" type="button">Clear key</button>
-        </div>
+    <div id="downloadBox" hidden>
+      <label>Video download URL</label>
+      <div class="row">
+        <code id="downloadUrl" class="field" title=""></code>
+        <button id="copyDownload" class="btn" type="button">Copy</button>
+        <button id="downloadBtn" class="btn" type="button">Download</button>
       </div>
-      <div class="card result" id="tResult">
-        <h3>Response</h3>
-        <p id="tEmpty" style="color:var(--dim)">No request sent yet. Pick an endpoint and press “Send request”.</p>
-        <div id="tOut" class="hidden">
-          <div class="status-line"><span class="status-code" id="tStatus">—</span><span id="tStatusText"></span><span id="tElapsed" style="color:var(--dim)"></span></div>
-          <div class="ex-label">Response headers</div>
-          <div id="tHeaders" class="kv"></div>
-          <div class="ex-label">Response body</div>
-          <pre id="tBody"></pre>
-          <div id="tDownloadWrap" class="hidden" style="margin-top:14px">
-            <p style="color:var(--muted);font-size:13.5px" id="tDownloadInfo"></p>
-            <a class="btn primary" id="tDownloadBtn" href="#" download style="text-decoration:none;display:inline-block">Download file</a>
-          </div>
-        </div>
-      </div>
+      <p class="note">This link needs the API key header, so opening it in a plain browser tab returns 401 — use the Download button to get the file.</p>
     </div>
   </section>
 
-  <!-- ================= EXAMPLES ================= -->
-  <section id="examples">
-    <h2>Code examples</h2>
-    <p class="sec-sub">Copyable requests for each endpoint. URLs use this page's origin, so they are correct here and on Render. <code>$KRYPT_API_KEY</code> (curl) and <code>"YOUR_API_KEY"</code> (Python / JavaScript) are placeholders — substitute your real key, and never commit it.</p>
-    <div class="card">
-      <div class="field">
-        <label for="exEndpoint">Endpoint</label>
-        <select id="exEndpoint"></select>
-      </div>
-      <div class="seg" id="exLang">
-        <button type="button" data-lang="curl" class="on">curl</button>
-        <button type="button" data-lang="python">Python</button>
-        <button type="button" data-lang="js">JavaScript</button>
-      </div>
-      <div class="code-head"><span id="exLangLabel">curl</span><button class="copy" id="exCopy" type="button">Copy</button></div>
-      <pre id="exCode"></pre>
-    </div>
-  </section>
+  <!-- 4. Credits -->
+  <footer class="credits">Lux Media API — Created by Lux Krypt</footer>
 
-  <!-- ================= ERRORS ================= -->
-  <section id="errors">
-    <h2>Error reference</h2>
-    <p class="sec-sub">Failures are honest errors, never fabricated results. Most errors use <code>{"error": {"code", "message"}}</code>; the three marked † use <code>{"detail": {"code", "message"}}</code> instead.</p>
-    <div class="card">
-      <div class="table-wrap"><table>
-        <tr><th>Status</th><th>Code</th><th>Meaning</th><th>When it happens</th></tr>
-        <tr><td>400</td><td class="err-code">URL_REQUIRED</td><td>No URL supplied</td><td>The <code>url</code> is missing or empty.</td></tr>
-        <tr><td>400</td><td class="err-code">URL_TOO_LONG</td><td>URL over the cap</td><td>The <code>url</code> is longer than 2048 characters.</td></tr>
-        <tr><td>400</td><td class="err-code">INVALID_URL</td><td>Malformed link</td><td>The <code>url</code> does not parse as a link.</td></tr>
-        <tr><td>400</td><td class="err-code">UNSUPPORTED_PLATFORM</td><td>Unknown platform</td><td>The link is not from one of the 10 supported platforms.</td></tr>
-        <tr><td>400</td><td class="err-code">INVALID_FORMAT</td><td>Bad quality id</td><td><code>formatId</code> fails <code>^[A-Za-z0-9_+\-]{1,64}$</code>.</td></tr>
-        <tr><td>400</td><td class="err-code">TITLE_TOO_LONG</td><td>Title over the cap</td><td><code>title</code> is longer than 120 characters.</td></tr>
-        <tr><td>401 †</td><td class="err-code">UNAUTHORIZED</td><td>Bad or missing key</td><td>No <code>X-KRYPT-Api-Key</code> header, or the key is wrong.</td></tr>
-        <tr><td>404</td><td class="err-code">JOB_NOT_FOUND</td><td>Unknown / expired job</td><td>The job id does not exist, expired, or was already served once.</td></tr>
-        <tr><td>409</td><td class="err-code">JOB_NOT_READY</td><td>Not finished yet</td><td>Fetching a job's file before its status is <code>done</code>.</td></tr>
-        <tr><td>410</td><td class="err-code">JOB_EXPIRED</td><td>File gone</td><td>The job's downloaded file expired before it was fetched.</td></tr>
-        <tr><td>413</td><td class="err-code">BODY_TOO_LARGE</td><td>Request body over the cap</td><td>A <code>POST /api/*</code> body over 64 KiB.</td></tr>
-        <tr><td>422</td><td class="err-code">PLATFORM_UNAVAILABLE</td><td>Platform down</td><td>The platform's status is <code>unavailable</code>. No platform is currently unavailable.</td></tr>
-        <tr><td>429 †</td><td class="err-code">RATE_LIMITED</td><td>Too many requests</td><td>Over the per-minute limit for this endpoint. <code>Retry-After: 60</code>.</td></tr>
-        <tr><td>429</td><td class="err-code">SERVER_BUSY</td><td>All slots busy</td><td>Both download slots are in use. <code>Retry-After: 30</code>.</td></tr>
-        <tr><td>502</td><td class="err-code">NO_MEDIA_FOUND</td><td>Nothing downloadable</td><td>The link loaded but contains no downloadable media (e.g. a text-only post).</td></tr>
-        <tr><td>502</td><td class="err-code">EXTRACTION_FAILED</td><td>Platform refused</td><td>Private, login-gated, DRM-protected, removed, age-restricted, or IP-blocked content — the message says which.</td></tr>
-        <tr><td>504</td><td class="err-code">EXTRACT_TIMEOUT</td><td>Extract too slow</td><td>The platform took longer than 30 s to answer an extract.</td></tr>
-        <tr><td>504</td><td class="err-code">DOWNLOAD_TIMEOUT</td><td>Download too slow</td><td>A download ran longer than 600 s. Try a lower quality or a shorter video.</td></tr>
-        <tr><td>507 †</td><td class="err-code">DISK_FULL</td><td>Temp disk full</td><td>Free temp space is below 1024 MB when a download starts.</td></tr>
-      </table></div>
-      <p class="note">† These three errors are raised as HTTP exceptions, so their body is <code>{"detail": {"code", "message"}}</code>. All other errors use <code>{"error": {"code", "message"}}</code>. A missing required query parameter (e.g. <code>url</code> on <code>/api/download</code>) returns FastAPI's standard 422 validation error.</p>
-    </div>
-  </section>
-
-  <!-- ================= LIMITS ================= -->
-  <section id="limits">
-    <h2>Limits &amp; usage</h2>
-    <p class="sec-sub">The guardrails that keep a public, unauthenticated-by-anything-but-a-key API fair. All limits are per instance and reset when the process restarts.</p>
-    <div class="card">
-      <h3>Rate limits — per IP, per minute</h3>
-      <div class="table-wrap"><table>
-        <tr><th>Operation</th><th>Limit / minute</th></tr>
-        <tr><td>Extract (<code>POST /api/extract</code>)</td><td>20</td></tr>
-        <tr><td>Download + job create (<code>GET /api/download</code>, <code>POST /api/jobs</code>)</td><td>5</td></tr>
-        <tr><td>Job-status polling (<code>GET /api/jobs/{id}</code>)</td><td>180</td></tr>
-      </table></div>
-      <h3 style="margin-top:22px">Size, time and concurrency caps</h3>
-      <div class="table-wrap"><table>
-        <tr><th>Limit</th><th>Value</th></tr>
-        <tr><td>Maximum download size</td><td>400 MB</td></tr>
-        <tr><td>Extract timeout</td><td>30 s</td></tr>
-        <tr><td>Download timeout</td><td>600 s</td></tr>
-        <tr><td>Concurrent downloads</td><td>2 (further attempts → 429 <code>SERVER_BUSY</code>)</td></tr>
-        <tr><td>Concurrent extractions</td><td>4</td></tr>
-        <tr><td>Request body cap (<code>POST /api/*</code>)</td><td>64 KiB</td></tr>
-        <tr><td>Temp file lifetime</td><td>900 s</td></tr>
-        <tr><td>Job lifetime</td><td>1800 s</td></tr>
-        <tr><td>Minimum free temp disk</td><td>1024 MB</td></tr>
-        <tr><td>Maximum stored jobs</td><td>100 (oldest evicted first)</td></tr>
-      </table></div>
-      <h3 style="margin-top:22px">Job lifecycle</h3>
-      <ol class="steps">
-        <li><b>queued</b> <span class="arr">→</span></li>
-        <li><b>working</b> · extracting / downloading <span class="arr">→</span></li>
-        <li><b>done</b> or <b>error</b></li>
-      </ol>
-      <p style="margin-top:14px">A finished job's file is served <b>once</b> by <code>GET /api/jobs/{id}/download</code> and then deleted; the job record is removed too. Jobs expire 1800 s after creation (a job still <code>working</code> is never purged mid-flight). Poll <code>GET /api/jobs/{id}</code> about once a second until the job is <code>done</code>.</p>
-      <h3 style="margin-top:22px">Free-tier note</h3>
-      <p>On Render's free tier the service spins down after about 15 minutes without traffic; the first request after a spin-down can take up to a minute while the instance wakes. A background self-ping hits <code>/ping</code> every 14 minutes while the service runs, so it usually stays warm.</p>
-    </div>
-  </section>
-
-  <footer>
-    KRYPT MEDIA DOWNLOADER API — v1.0.0 · Python + FastAPI + yt-dlp · Public content only, no logins, no cookies, no DRM bypass.
-  </footer>
-</div>
-
+</main>
 <script>
-(function(){
+(function () {
   "use strict";
   var ORIGIN = window.location.origin;
-  var TEST_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
-  var $ = function(id){ return document.getElementById(id); };
 
-  document.getElementById("baseUrl").textContent = ORIGIN;
-
-  /* ---------------- key storage ---------------- */
-  var KEY_STORE = "krypt_api_key";
-  var keyInput = $("tKey"), rememberBox = $("tRemember");
-  try{
-    var saved = localStorage.getItem(KEY_STORE);
-    if(saved){ keyInput.value = saved; rememberBox.checked = true; }
-  }catch(e){ /* storage unavailable — key stays in memory only */ }
-  function persistKey(){
-    try{
-      if(rememberBox.checked && keyInput.value){ localStorage.setItem(KEY_STORE, keyInput.value); }
-      else { localStorage.removeItem(KEY_STORE); }
-    }catch(e){}
-  }
-  keyInput.addEventListener("input", persistKey);
-  rememberBox.addEventListener("change", persistKey);
-  $("tClearKey").addEventListener("click", function(){
-    keyInput.value = "";
-    try{ localStorage.removeItem(KEY_STORE); }catch(e){}
-    rememberBox.checked = false;
-    keyInput.focus();
-  });
-
-  /* ---------------- live status ---------------- */
-  function fmtUptime(s){
-    if(s == null) return "—";
-    s = Math.floor(s);
-    var h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
-    if(h > 0) return h + "h " + m + "m";
-    if(m > 0) return m + "m " + sec + "s";
-    return sec + "s";
-  }
-  function fmtMB(mb){
-    if(mb == null) return "—";
-    return mb >= 1024 ? (mb/1024).toFixed(1) + " GB" : mb + " MB";
-  }
-  function setStat(id, text){ $(id).textContent = text; }
-  var statusTimer = null;
-  async function refreshStatus(){
-    var pill = $("statusPill"), dot = $("statusDot"), txt = $("statusText"), meta = $("statusMeta");
-    var ctrl = new AbortController();
-    var to = setTimeout(function(){ ctrl.abort(); }, 10000);
-    try{
-      var pingP = fetch(ORIGIN + "/ping", {signal: ctrl.signal});
-      var healthP = fetch(ORIGIN + "/api/health", {signal: ctrl.signal});
-      var pingRes = await pingP;
-      var healthRes = await healthP;
-      clearTimeout(to);
-      if(!pingRes.ok || !healthRes.ok) throw new Error("HTTP " + healthRes.status);
-      var h = await healthRes.json();
-      dot.className = "dot";
-      txt.textContent = "Live";
-      meta.textContent = "Updated " + new Date().toLocaleTimeString() + " · " + (h.app || "krypt-media-api") + " v" + (h.version || "?") + " · " + (h.env || "");
-      setStat("stUptime", fmtUptime(h.uptimeSeconds));
-      setStat("stEngine", h.engine || "—");
-      var ff = h.ffmpeg || {};
-      setStat("stFfmpeg", ff.present ? (ff.version || "present") + " (" + (ff.source || "?") + ")" : "not found");
-      setStat("stDisk", fmtMB(h.tempFreeMB));
-      setStat("stActive", (h.activeDownloads != null ? h.activeDownloads : "—") + " / " + (h.maxConcurrentDownloads != null ? h.maxConcurrentDownloads : "?"));
-      var j = h.jobs || {};
-      setStat("stJobs", (j.total != null ? j.total : "—") + " total · " + (j.working || 0) + " working · " + (j.done || 0) + " done · " + (j.error || 0) + " error");
-      setStat("stPlatforms", (h.platforms != null ? h.platforms : "—") + " platforms");
-      setStat("stAuth", h.authEnabled ? "API key required" : "open");
-    }catch(err){
-      clearTimeout(to);
-      dot.className = "dot down";
-      txt.textContent = "Offline / unreachable";
-      meta.textContent = "Last check " + new Date().toLocaleTimeString() + " — " + (err && err.name === "AbortError" ? "request timed out" : (err && err.message ? err.message : "fetch failed"));
-      ["stUptime","stEngine","stFfmpeg","stDisk","stActive","stJobs","stPlatforms","stAuth"].forEach(function(id){ setStat(id, "—"); });
-    }
-  }
-  $("refreshStatus").addEventListener("click", refreshStatus);
-  refreshStatus();
-  statusTimer = setInterval(refreshStatus, 30000);
-
-  /* ---------------- endpoint metadata ---------------- */
-  var ENDPOINTS = [
-    {id:"ping", method:"GET", path:"/ping", label:"GET /ping", auth:false, fields:[], download:false,
-     desc:"Minimal liveness probe."},
-    {id:"health", method:"GET", path:"/api/health", label:"GET /api/health", auth:false, fields:[], download:false,
-     desc:"Engine status."},
-    {id:"healthLive", method:"GET", path:"/api/health/live", label:"GET /api/health/live", auth:false, fields:[], download:false,
-     desc:"Liveness."},
-    {id:"healthReady", method:"GET", path:"/api/health/ready", label:"GET /api/health/ready", auth:false, fields:[], download:false,
-     desc:"Readiness."},
-    {id:"platforms", method:"GET", path:"/api/platforms", label:"GET /api/platforms", auth:true, fields:[], download:false,
-     desc:"Platform registry."},
-    {id:"extract", method:"POST", path:"/api/extract", label:"POST /api/extract", auth:true, download:false,
-     fields:[{name:"url", label:"URL", type:"text", required:true, value:TEST_URL, placeholder:"https://www.youtube.com/watch?v=…"}],
-     desc:"Extract media info without downloading."},
-    {id:"download", method:"GET", path:"/api/download", label:"GET /api/download", auth:true, download:true,
-     fields:[
-       {name:"url", label:"URL", type:"text", required:true, value:TEST_URL, placeholder:"https://www.youtube.com/watch?v=…"},
-       {name:"formatId", label:"Format ID", type:"text", required:false, value:"best", placeholder:"best"},
-       {name:"mode", label:"Mode", type:"select", required:false, value:"download", options:["download","preview"]},
-       {name:"title", label:"Title", type:"text", required:false, value:"", placeholder:"Preferred filename base (optional)"}
-     ],
-     desc:"Download a format synchronously (file stream)."},
-    {id:"createJob", method:"POST", path:"/api/jobs", label:"POST /api/jobs", auth:true, download:false,
-     fields:[
-       {name:"url", label:"URL", type:"text", required:true, value:TEST_URL, placeholder:"https://www.youtube.com/watch?v=…"},
-       {name:"formatId", label:"Format ID", type:"text", required:false, value:"best", placeholder:"best"},
-       {name:"title", label:"Title", type:"text", required:false, value:"", placeholder:"Preferred filename base (optional)"}
-     ],
-     desc:"Start a background download job."},
-    {id:"jobStatus", method:"GET", path:"/api/jobs/{id}", label:"GET /api/jobs/{id}", auth:true, download:false,
-     fields:[{name:"jobId", label:"Job ID", type:"text", required:true, value:"", placeholder:"32-character job id"}],
-     desc:"Job status and progress."},
-    {id:"jobDownload", method:"GET", path:"/api/jobs/{id}/download", label:"GET /api/jobs/{id}/download", auth:true, download:true,
-     fields:[{name:"jobId", label:"Job ID", type:"text", required:true, value:"", placeholder:"32-character job id of a finished job"}],
-     desc:"Download a finished job's file (once)."}
+  /* Platform detection — exact domain lists, client-side preview only.
+     The API validates for real on Execute. */
+  var PLATFORMS = [
+    { id: "youtube", label: "YouTube", domains: ["youtube.com", "youtu.be", "music.youtube.com", "youtube-nocookie.com", "www.youtube.com", "m.youtube.com"] },
+    { id: "tiktok", label: "TikTok", domains: ["tiktok.com", "www.tiktok.com", "m.tiktok.com", "vt.tiktok.com", "vm.tiktok.com"] },
+    { id: "facebook", label: "Facebook", domains: ["facebook.com", "www.facebook.com", "m.facebook.com", "fb.watch", "fb.com", "www.fb.com"] },
+    { id: "instagram", label: "Instagram", domains: ["instagram.com", "www.instagram.com"] },
+    { id: "x", label: "X / Twitter", domains: ["x.com", "twitter.com", "www.x.com", "www.twitter.com", "mobile.twitter.com", "t.co"] },
+    { id: "snapchat", label: "Snapchat", domains: ["snapchat.com", "www.snapchat.com"] },
+    { id: "reddit", label: "Reddit", domains: ["reddit.com", "www.reddit.com", "old.reddit.com", "redd.it", "www.redd.it"] },
+    { id: "pinterest", label: "Pinterest", domains: ["pinterest.com", "www.pinterest.com", "pin.it", "www.pin.it"] },
+    { id: "vimeo", label: "Vimeo", domains: ["vimeo.com", "www.vimeo.com", "player.vimeo.com"] },
+    { id: "dailymotion", label: "Dailymotion", domains: ["dailymotion.com", "www.dailymotion.com", "dai.ly", "www.dai.ly"] }
   ];
-  function epById(id){ for(var i=0;i<ENDPOINTS.length;i++){ if(ENDPOINTS[i].id===id) return ENDPOINTS[i]; } return ENDPOINTS[0]; }
 
-  /* ---------------- tester ---------------- */
-  var tEndpoint = $("tEndpoint"), tFields = $("tFields");
-  ENDPOINTS.forEach(function(ep){
-    var o = document.createElement("option");
-    o.value = ep.id; o.textContent = ep.label;
-    tEndpoint.appendChild(o);
-  });
-  function renderTesterFields(){
-    var ep = epById(tEndpoint.value);
-    tFields.innerHTML = "";
-    ep.fields.forEach(function(f){
-      var wrap = document.createElement("div");
-      wrap.className = "field";
-      var lab = document.createElement("label");
-      lab.textContent = f.label + (f.required ? "" : " ");
-      if(!f.required){
-        var opt = document.createElement("span");
-        opt.className = "opt"; opt.textContent = "— optional";
-        lab.appendChild(opt);
-      }
-      lab.htmlFor = "tf_" + f.name;
-      wrap.appendChild(lab);
-      var input;
-      if(f.type === "select"){
-        input = document.createElement("select");
-        f.options.forEach(function(o){
-          var op = document.createElement("option");
-          op.value = o; op.textContent = o;
-          input.appendChild(op);
-        });
-        input.value = f.value || f.options[0];
-      }else{
-        input = document.createElement("input");
-        input.type = "text";
-        input.value = f.value || "";
-        input.placeholder = f.placeholder || "";
-        input.spellcheck = false;
-        input.autocomplete = "off";
-      }
-      input.id = "tf_" + f.name;
-      input.dataset.field = f.name;
-      wrap.appendChild(input);
-      tFields.appendChild(wrap);
-    });
-    if(!ep.fields.length){
-      var p = document.createElement("p");
-      p.style.cssText = "color:var(--dim);font-size:13.5px;margin:0 0 14px";
-      p.textContent = ep.auth ? "No parameters. Send with your API key." : "No parameters, no key needed.";
-      tFields.appendChild(p);
-    }
-  }
-  tEndpoint.addEventListener("change", renderTesterFields);
-  renderTesterFields();
+  function $(id) { return document.getElementById(id); }
 
-  function fieldValue(name){
-    var el = tFields.querySelector('[data-field="' + name + '"]');
-    return el ? el.value.trim() : "";
-  }
-  function filenameFromDisposition(cd){
-    if(!cd) return null;
-    var m = /filename\*?=(?:UTF-8''|")?([^";\n]+)/i.exec(cd);
-    if(!m) return null;
-    try{ return decodeURIComponent(m[1].replace(/"/g, "")); }catch(e){ return m[1].replace(/"/g, ""); }
-  }
-  $("tSend").addEventListener("click", async function(){
-    var ep = epById(tEndpoint.value);
-    var out = $("tOut"), empty = $("tEmpty");
-    var btn = $("tSend");
-    btn.disabled = true;
-    btn.textContent = "Sending…";
-    out.classList.add("hidden");
-    empty.classList.remove("hidden");
-    empty.textContent = "Waiting for the API… (a cold free-tier instance can take up to a minute to wake)";
-    var started = Date.now();
-    var downloadUrl = null;
-    try{
-      var url = ORIGIN + ep.path;
-      var headers = {};
-      var key = keyInput.value.trim();
-      if(key) headers["X-KRYPT-Api-Key"] = key;
-      var init = {method: ep.method, headers: headers};
-      if(ep.id === "jobStatus" || ep.id === "jobDownload"){
-        url = ORIGIN + "/api/jobs/" + encodeURIComponent(fieldValue("jobId")) + (ep.id === "jobDownload" ? "/download" : "");
-      }else if(ep.method === "POST"){
-        headers["Content-Type"] = "application/json";
-        var body = {};
-        ep.fields.forEach(function(f){
-          var v = fieldValue(f.name);
-          if(f.required || v) body[f.name] = v;
-        });
-        init.body = JSON.stringify(body);
-      }else if(ep.id === "download"){
-        var q = new URLSearchParams();
-        ep.fields.forEach(function(f){
-          var v = fieldValue(f.name);
-          if(f.required || v) q.set(f.name, v);
-        });
-        url += "?" + q.toString();
-      }
-      var ctrl = new AbortController();
-      var to = setTimeout(function(){ ctrl.abort(); }, 120000);
-      init.signal = ctrl.signal;
-      var res = await fetch(url, init);
-      clearTimeout(to);
-      var elapsed = ((Date.now() - started) / 1000).toFixed(1) + "s";
-      var statusEl = $("tStatus");
-      statusEl.textContent = res.status + " " + res.statusText;
-      statusEl.className = "status-code" + (res.ok ? "" : " err");
-      $("tStatusText").textContent = ep.method + " " + url.replace(ORIGIN, "");
-      $("tElapsed").textContent = elapsed;
-      var hdrs = "";
-      res.headers.forEach(function(v, k){ hdrs += k + ": " + v + "\n"; });
-      $("tHeaders").textContent = hdrs || "(no headers)";
-      var dlWrap = $("tDownloadWrap");
-      if(ep.download){
-        var blob = await res.blob();
-        var cd = res.headers.get("content-disposition");
-        var fname = filenameFromDisposition(cd) || "download";
-        $("tBody").textContent = "(binary response — " + blob.size + " bytes, " + (res.headers.get("content-type") || "unknown type") + "; shown as a download instead of text)";
-        if(res.ok){
-          downloadUrl = URL.createObjectURL(blob);
-          var a = $("tDownloadBtn");
-          a.href = downloadUrl;
-          a.setAttribute("download", fname);
-          $("tDownloadInfo").textContent = "File ready: " + fname + " (" + blob.size.toLocaleString() + " bytes).";
-          dlWrap.classList.remove("hidden");
-        }else{
-          dlWrap.classList.add("hidden");
-          try{
-            var txt = await blob.text();
-            try{ $("tBody").textContent = JSON.stringify(JSON.parse(txt), null, 2); }
-            catch(e){ $("tBody").textContent = txt.slice(0, 200000); }
-          }catch(e){}
-        }
-      }else{
-        dlWrap.classList.add("hidden");
-        var text = await res.text();
-        if(!text){ $("tBody").textContent = "(empty body)"; }
-        else{
-          try{ $("tBody").textContent = JSON.stringify(JSON.parse(text), null, 2); }
-          catch(e){ $("tBody").textContent = text.slice(0, 200000); }
-        }
-      }
-      empty.classList.add("hidden");
-      out.classList.remove("hidden");
-    }catch(err){
-      var elapsed2 = ((Date.now() - started) / 1000).toFixed(1) + "s";
-      $("tStatus").textContent = "Request failed";
-      $("tStatus").className = "status-code err";
-      $("tStatusText").textContent = "";
-      $("tElapsed").textContent = elapsed2;
-      $("tHeaders").textContent = "(no response)";
-      $("tBody").textContent = err && err.name === "AbortError"
-        ? "The request timed out after 120 s. The service may be waking from a free-tier spin-down — try again."
-        : "Could not reach the API: " + (err && err.message ? err.message : String(err));
-      $("tDownloadWrap").classList.add("hidden");
-      empty.classList.add("hidden");
-      out.classList.remove("hidden");
-    }finally{
-      btn.disabled = false;
-      btn.textContent = "Send request";
-    }
-  });
+  /* Base endpoint — this page's own origin. */
+  var baseUrlEl = $("baseUrl");
+  baseUrlEl.textContent = ORIGIN;
+  baseUrlEl.title = ORIGIN;
 
-  /* ---------------- code examples ---------------- */
-  var exEndpoint = $("exEndpoint"), exCode = $("exCode"), exLangLabel = $("exLangLabel");
-  var exLang = "curl";
-  ENDPOINTS.forEach(function(ep){
-    var o = document.createElement("option");
-    o.value = ep.id; o.textContent = ep.label;
-    exEndpoint.appendChild(o);
-  });
-  exEndpoint.value = "extract";
-  function pyQuote(s){ return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'; }
-  function exampleFor(ep, lang){
-    var base = ORIGIN;
-    var keyHdr = '"X-KRYPT-Api-Key": "YOUR_API_KEY"';
-    var keyHdrCurl = '-H "X-KRYPT-Api-Key: $KRYPT_API_KEY"';
-    var u = TEST_URL;
-    if(lang === "curl"){
-      switch(ep.id){
-        case "ping": return 'curl "' + base + '/ping"';
-        case "health": return 'curl "' + base + '/api/health"';
-        case "healthLive": return 'curl "' + base + '/api/health/live"';
-        case "healthReady": return 'curl "' + base + '/api/health/ready"';
-        case "platforms": return 'curl "' + base + '/api/platforms" \\\n  ' + keyHdrCurl;
-        case "extract": return 'curl -X POST "' + base + '/api/extract" \\\n  ' + keyHdrCurl + ' \\\n  -H "Content-Type: application/json" \\\n  -d \'{"url": "' + u + '"}\'';
-        case "download": return 'curl "' + base + '/api/download?url=' + encodeURIComponent(u) + '&formatId=best" \\\n  ' + keyHdrCurl + ' \\\n  -o "Me at the zoo.mp4"';
-        case "createJob": return 'curl -X POST "' + base + '/api/jobs" \\\n  ' + keyHdrCurl + ' \\\n  -H "Content-Type: application/json" \\\n  -d \'{"url": "' + u + '", "formatId": "best"}\'';
-        case "jobStatus": return 'curl "' + base + '/api/jobs/<jobId>" \\\n  ' + keyHdrCurl;
-        case "jobDownload": return 'curl "' + base + '/api/jobs/<jobId>/download" \\\n  ' + keyHdrCurl + ' \\\n  -o "Me at the zoo.mp4"';
-      }
-    }
-    if(lang === "python"){
-      var head = 'import os\nimport httpx\n\nBASE = ' + pyQuote(base) + '\nHEADERS = {"X-KRYPT-Api-Key": os.environ["KRYPT_API_KEY"]}\n\n';
-      switch(ep.id){
-        case "ping": return head + 'r = httpx.get(BASE + "/ping")\nprint(r.status_code, r.json())';
-        case "health": return head + 'r = httpx.get(BASE + "/api/health")\nprint(r.status_code, r.json())';
-        case "healthLive": return head + 'r = httpx.get(BASE + "/api/health/live")\nprint(r.status_code, r.json())';
-        case "healthReady": return head + 'r = httpx.get(BASE + "/api/health/ready")\nprint(r.status_code, r.json())';
-        case "platforms": return head + 'r = httpx.get(BASE + "/api/platforms", headers=HEADERS)\nprint(r.status_code, r.json())';
-        case "extract": return head + 'r = httpx.post(BASE + "/api/extract", headers=HEADERS,\n               json={"url": ' + pyQuote(u) + '})\nprint(r.status_code)\nprint(r.json())';
-        case "download": return head + 'with httpx.stream("GET", BASE + "/api/download",\n                  headers=HEADERS,\n                  params={"url": ' + pyQuote(u) + ', "formatId": "best"},\n                  timeout=600) as r:\n    r.raise_for_status()\n    with open("Me at the zoo.mp4", "wb") as f:\n        for chunk in r.iter_bytes():\n            f.write(chunk)';
-        case "createJob": return head + 'r = httpx.post(BASE + "/api/jobs", headers=HEADERS,\n               json={"url": ' + pyQuote(u) + ', "formatId": "best"})\nprint(r.status_code, r.json())  # 202 {"jobId", "status": "queued"}';
-        case "jobStatus": return head + 'r = httpx.get(BASE + "/api/jobs/<jobId>", headers=HEADERS)\nprint(r.status_code, r.json())';
-        case "jobDownload": return head + 'with httpx.stream("GET", BASE + "/api/jobs/<jobId>/download",\n                  headers=HEADERS, timeout=600) as r:\n    r.raise_for_status()\n    with open("Me at the zoo.mp4", "wb") as f:\n        for chunk in r.iter_bytes():\n            f.write(chunk)';
-      }
-    }
-    /* JavaScript */
-    var jsHead = 'const BASE = ' + JSON.stringify(base) + ';\nconst HEADERS = { "X-KRYPT-Api-Key": "YOUR_API_KEY" };\n\n';
-    switch(ep.id){
-      case "ping": return 'const res = await fetch(BASE + "/ping");\nconsole.log(res.status, await res.json());';
-      case "health": return 'const res = await fetch(BASE + "/api/health");\nconsole.log(res.status, await res.json());';
-      case "healthLive": return 'const res = await fetch(BASE + "/api/health/live");\nconsole.log(res.status, await res.json());';
-      case "healthReady": return 'const res = await fetch(BASE + "/api/health/ready");\nconsole.log(res.status, await res.json());';
-      case "platforms": return jsHead + 'const res = await fetch(BASE + "/api/platforms", { headers: HEADERS });\nconsole.log(res.status, await res.json());';
-      case "extract": return jsHead + 'const res = await fetch(BASE + "/api/extract", {\n  method: "POST",\n  headers: { ...HEADERS, "Content-Type": "application/json" },\n  body: JSON.stringify({ url: ' + JSON.stringify(u) + ' })\n});\nconsole.log(res.status, await res.json());';
-      case "download": return jsHead + 'const url = new URL(BASE + "/api/download");\nurl.searchParams.set("url", ' + JSON.stringify(u) + ');\nurl.searchParams.set("formatId", "best");\nconst res = await fetch(url, { headers: HEADERS });\nif (!res.ok) throw new Error(await res.text());\nconst blob = await res.blob();\nconst a = document.createElement("a");\na.href = URL.createObjectURL(blob);\na.download = "Me at the zoo.mp4";\na.click();';
-      case "createJob": return jsHead + 'const res = await fetch(BASE + "/api/jobs", {\n  method: "POST",\n  headers: { ...HEADERS, "Content-Type": "application/json" },\n  body: JSON.stringify({ url: ' + JSON.stringify(u) + ', formatId: "best" })\n});\nconsole.log(res.status, await res.json()); // 202 {"jobId", "status": "queued"}';
-      case "jobStatus": return jsHead + 'const res = await fetch(BASE + "/api/jobs/<jobId>", { headers: HEADERS });\nconsole.log(res.status, await res.json());';
-      case "jobDownload": return jsHead + 'const res = await fetch(BASE + "/api/jobs/<jobId>/download", { headers: HEADERS });\nif (!res.ok) throw new Error(await res.text());\nconst blob = await res.blob();\nconst a = document.createElement("a");\na.href = URL.createObjectURL(blob);\na.download = "Me at the zoo.mp4";\na.click();';
-    }
-    return "";
+  /* Integration example — uses the live origin. */
+  var curlText = "curl -X POST " + ORIGIN + "/api/extract \\\n" +
+    "  -H \"Content-Type: application/json\" \\\n" +
+    "  -H \"X-KRYPT-Api-Key: YOUR_API_KEY\" \\\n" +
+    "  -d '{\"url\": \"https://www.youtube.com/watch?v=jNQXAC9IVRw\"}'";
+  $("curlExample").textContent = curlText;
+
+  /* Copy buttons. */
+  function fallbackCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
   }
-  function renderExample(){
-    var ep = epById(exEndpoint.value);
-    exCode.textContent = exampleFor(ep, exLang);
-    exLangLabel.textContent = exLang === "curl" ? "curl" : exLang === "python" ? "Python (httpx)" : "JavaScript (fetch)";
-  }
-  exEndpoint.addEventListener("change", renderExample);
-  $("exLang").addEventListener("click", function(e){
-    var b = e.target.closest("button[data-lang]");
-    if(!b) return;
-    exLang = b.dataset.lang;
-    document.querySelectorAll("#exLang button").forEach(function(x){ x.classList.toggle("on", x === b); });
-    renderExample();
-  });
-  $("exCopy").addEventListener("click", async function(){
-    var btn = $("exCopy");
-    try{
-      await navigator.clipboard.writeText(exCode.textContent);
+  function copyText(text, btn) {
+    function done() {
+      var old = btn.textContent;
       btn.textContent = "Copied";
-    }catch(e){
-      var ta = document.createElement("textarea");
-      ta.value = exCode.textContent;
-      document.body.appendChild(ta);
-      ta.select();
-      try{ document.execCommand("copy"); btn.textContent = "Copied"; }
-      catch(e2){ btn.textContent = "Copy failed"; }
-      document.body.removeChild(ta);
+      setTimeout(function () { btn.textContent = old; }, 1500);
     }
-    setTimeout(function(){ btn.textContent = "Copy"; }, 1600);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+  $("copyEndpoint").addEventListener("click", function () { copyText(ORIGIN, this); });
+  $("copyCurl").addEventListener("click", function () { copyText(curlText, this); });
+  $("copyDownload").addEventListener("click", function () { copyText($("downloadUrl").textContent, this); });
+
+  /* Platform detection as the user types. */
+  function detectPlatform(raw) {
+    var u = (raw || "").trim();
+    if (!u) return null;
+    if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+    var host;
+    try { host = new URL(u).hostname.toLowerCase(); } catch (e) { return null; }
+    if (host.indexOf("www.") === 0) host = host.slice(4);
+    for (var i = 0; i < PLATFORMS.length; i++) {
+      var p = PLATFORMS[i];
+      for (var j = 0; j < p.domains.length; j++) {
+        var d = p.domains[j].toLowerCase().replace(/^www\./, "");
+        if (host === d || host.slice(-(d.length + 1)) === "." + d) return p;
+      }
+    }
+    return null;
+  }
+  var videoUrlEl = $("videoUrl"), platformEl = $("platform");
+  function refreshPlatform() {
+    var p = detectPlatform(videoUrlEl.value);
+    platformEl.value = p ? p.label : "Unknown platform";
+  }
+  videoUrlEl.addEventListener("input", refreshPlatform);
+  refreshPlatform();
+
+  /* API key — browser only, memory by default, localStorage only
+     when "Remember on this device" is ticked. No key is ever in
+     this page's source. */
+  var apiKeyEl = $("apiKey"), rememberEl = $("rememberKey");
+  var STORAGE_KEY = "lux_media_api_key";
+  try {
+    var saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) { apiKeyEl.value = saved; rememberEl.checked = true; }
+  } catch (e) {}
+  function persistKey() {
+    try {
+      if (rememberEl.checked && apiKeyEl.value) localStorage.setItem(STORAGE_KEY, apiKeyEl.value);
+      else localStorage.removeItem(STORAGE_KEY);
+    } catch (e) {}
+  }
+  apiKeyEl.addEventListener("input", persistKey);
+  rememberEl.addEventListener("change", persistKey);
+  $("clearKey").addEventListener("click", function () {
+    apiKeyEl.value = "";
+    rememberEl.checked = false;
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    apiKeyEl.focus();
   });
-  renderExample();
+
+  /* Terminal — real status lines only, timestamped. */
+  var terminalEl = $("terminal");
+  function stamp() { return new Date().toTimeString().slice(0, 8); }
+  function log(text) {
+    var line = document.createElement("div");
+    var t = document.createElement("span"); t.className = "ttime"; t.textContent = stamp() + "  ";
+    var m = document.createElement("span"); m.textContent = text;
+    line.appendChild(t); line.appendChild(m);
+    terminalEl.appendChild(line);
+    terminalEl.scrollTop = terminalEl.scrollHeight;
+  }
+
+  /* Success status line — literally "success": "fetching" / true / false. */
+  var statusWrap = $("statusWrap"), successVal = $("successVal");
+  function setSuccess(state) {
+    statusWrap.hidden = false;
+    successVal.textContent = state === "fetching" ? "\"fetching\"" : String(state);
+  }
+
+  /* Response JSON. */
+  var resultsEl = $("results"), extractJsonEl = $("extractJson"),
+      jobJsonEl = $("jobJson"), jobLabelEl = $("jobLabel");
+  function showExtract(data) {
+    resultsEl.hidden = false;
+    extractJsonEl.textContent = JSON.stringify(data, null, 2);
+  }
+  function showJob(data) {
+    jobLabelEl.hidden = false; jobJsonEl.hidden = false;
+    jobJsonEl.textContent = JSON.stringify(data, null, 2);
+  }
+  function errorCode(body) {
+    if (!body) return "Request failed";
+    if (body.error && body.error.code) return body.error.code;
+    if (body.detail && body.detail.code) return body.detail.code;
+    return "Request failed";
+  }
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  var executeBtn = $("execute");
+  var downloadBox = $("downloadBox"), downloadUrlEl = $("downloadUrl"),
+      downloadBtn = $("downloadBtn");
+  var currentDownloadPath = null, currentKey = null;
+
+  /* Download the finished file with the API key header — the only
+     way to fetch it, since the link alone returns 401. The job's
+     file is served once, then deleted, so the button disables
+     after a successful download. */
+  downloadBtn.addEventListener("click", async function () {
+    if (!currentDownloadPath || !currentKey) return;
+    downloadBtn.disabled = true;
+    downloadBtn.textContent = "Downloading…";
+    log("→ GET " + currentDownloadPath + " (with API key)");
+    try {
+      var res = await fetch(ORIGIN + currentDownloadPath, { headers: { "X-KRYPT-Api-Key": currentKey } });
+      if (!res.ok) {
+        var err = null; try { err = await res.json(); } catch (e) {}
+        log("✕ Download failed: " + res.status + " " + res.statusText + (err ? " · " + JSON.stringify(err) : ""));
+        downloadBtn.disabled = false; downloadBtn.textContent = "Download";
+        return;
+      }
+      var blob = await res.blob();
+      var cd = res.headers.get("Content-Disposition") || "";
+      var m = /filename="([^"]+)"/.exec(cd);
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = m ? m[1] : "lux-media-download";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+      log("✓ File downloaded (" + blob.size + " bytes)");
+      downloadBtn.textContent = "Downloaded";
+    } catch (e) {
+      log("✕ Download failed: " + e.message);
+      downloadBtn.disabled = false; downloadBtn.textContent = "Download";
+    }
+  });
+
+  /* The real flow: extract → create job → poll until done/error. */
+  executeBtn.addEventListener("click", async function () {
+    var url = videoUrlEl.value.trim();
+    var key = apiKeyEl.value.trim();
+
+    terminalEl.hidden = false; terminalEl.innerHTML = "";
+    resultsEl.hidden = true; extractJsonEl.textContent = "";
+    jobLabelEl.hidden = true; jobJsonEl.hidden = true; jobJsonEl.textContent = "";
+    downloadBox.hidden = true; currentDownloadPath = null;
+    downloadBtn.disabled = false; downloadBtn.textContent = "Download";
+    executeBtn.disabled = true; executeBtn.textContent = "Running…";
+    setSuccess("fetching");
+
+    function fail() {
+      setSuccess(false);
+      executeBtn.disabled = false; executeBtn.textContent = "Execute";
+    }
+
+    if (!url) { log("✕ Paste a video URL first."); fail(); return; }
+    if (!key) { log("✕ Paste your API key first."); fail(); return; }
+    currentKey = key;
+
+    try {
+      /* 1. Extract. */
+      var t0 = performance.now();
+      log("→ POST /api/extract");
+      var exRes = await fetch(ORIGIN + "/api/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-KRYPT-Api-Key": key },
+        body: JSON.stringify({ url: url })
+      });
+      var exElapsed = ((performance.now() - t0) / 1000).toFixed(1);
+      var exBody = null;
+      try { exBody = await exRes.json(); } catch (e) {}
+      log("← " + exRes.status + " " + exRes.statusText + " · " + exElapsed + "s");
+      if (!exRes.ok) {
+        showExtract(exBody);
+        log("✕ " + errorCode(exBody));
+        fail(); return;
+      }
+      showExtract(exBody);
+      var fmtCount = 0;
+      if (exBody && exBody.items) {
+        exBody.items.forEach(function (it) { fmtCount += (it.formats || []).length; });
+      }
+      var dur = exBody && exBody.duration != null ? " · " + exBody.duration + "s" : "";
+      log("✓ " + (exBody.title || "Media") + dur + " · " + fmtCount + " format" + (fmtCount === 1 ? "" : "s"));
+
+      /* 2. Create a job (best quality). */
+      t0 = performance.now();
+      log("→ POST /api/jobs");
+      var jobRes = await fetch(ORIGIN + "/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-KRYPT-Api-Key": key },
+        body: JSON.stringify({ url: url, formatId: "best", title: "" })
+      });
+      var jobElapsed = ((performance.now() - t0) / 1000).toFixed(1);
+      var jobBody = null;
+      try { jobBody = await jobRes.json(); } catch (e) {}
+      if (!jobRes.ok) {
+        log("← " + jobRes.status + " " + jobRes.statusText + " · " + jobElapsed + "s");
+        showJob(jobBody);
+        log("✕ " + errorCode(jobBody));
+        fail(); return;
+      }
+      var jobId = jobBody.jobId;
+      log("← " + jobRes.status + " " + jobRes.statusText + " · jobId " + jobId + " · " + jobElapsed + "s");
+
+      /* 3. Poll once per second until done or error (max 10 min). */
+      var deadline = Date.now() + 10 * 60 * 1000;
+      while (true) {
+        if (Date.now() > deadline) { log("✕ Timed out after 10 minutes."); fail(); return; }
+        await sleep(1000);
+        var stRes = await fetch(ORIGIN + "/api/jobs/" + jobId, { headers: { "X-KRYPT-Api-Key": key } });
+        var stBody = null;
+        try { stBody = await stRes.json(); } catch (e) {}
+        if (!stRes.ok) {
+          log("← " + stRes.status + " " + stRes.statusText);
+          showJob(stBody);
+          log("✕ " + errorCode(stBody));
+          fail(); return;
+        }
+        var line = "→ GET /api/jobs/" + jobId + " · status: " + stBody.status +
+          " · progress: " + (stBody.progress != null ? stBody.progress : 0) + "%";
+        if (stBody.stage) line += " · stage: " + stBody.stage;
+        log(line);
+        if (stBody.status === "done") {
+          log("✓ Download ready");
+          showJob(stBody);
+          setSuccess(true);
+          var dlPath = stBody.downloadUrl || ("/api/jobs/" + jobId + "/download");
+          currentDownloadPath = dlPath;
+          var full = ORIGIN + dlPath;
+          downloadUrlEl.textContent = full;
+          downloadUrlEl.title = full;
+          downloadBox.hidden = false;
+          executeBtn.disabled = false; executeBtn.textContent = "Execute";
+          return;
+        }
+        if (stBody.status === "error") {
+          log("✕ " + (stBody.errorCode || "DOWNLOAD_FAILED") + (stBody.error ? " — " + stBody.error : ""));
+          showJob(stBody);
+          fail(); return;
+        }
+      }
+    } catch (e) {
+      log("✕ Network error: " + e.message);
+      fail();
+    }
+  });
 })();
 </script>
 </body>
