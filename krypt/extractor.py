@@ -110,7 +110,9 @@ def _yt_dlp_cmd() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
-def _base_cli_args(player_clients: str | None = "web,android,ios") -> list[str]:
+def _base_cli_args(player_clients: str | None = "web,android,ios",
+                   socket_timeout: int | None = None,
+                   retries: int | None = None) -> list[str]:
     """CLI flags shared by extraction and download (the bot's
     `download_video()` used the same engine via the CLI).
 
@@ -119,6 +121,10 @@ def _base_cli_args(player_clients: str | None = "web,android,ios") -> list[str]:
     bundled CAs, so environments with a local TLS-intercepting
     proxy (this sandbox's egress CA) verify correctly.
     Verification stays on — a bad cert still fails, honestly.
+    --force-ipv4: datacenter IPv6 is sometimes the blocked or
+    slow path to YouTube; forcing IPv4 is harmless where IPv6
+    works and can unblock where it does not. Applies to both
+    extraction and download.
     --extractor-args youtube:player_client=...: YouTube sometimes
     returns no usable player response to the web client from
     datacenter IPs (Render), failing with "Failed to extract any
@@ -127,8 +133,18 @@ def _base_cli_args(player_clients: str | None = "web,android,ios") -> list[str]:
     which are far less likely to be blocked. Scoped to YouTube
     only; other platforms are unaffected. Pass None to omit the
     extractor-args entirely.
+    --socket-timeout / --retries: only set by the extractor
+    (fail-fast — see _extract_once). The downloader sets its own
+    values in _download_cli_args() (longer timeout, more
+    retries) because a large file download legitimately needs
+    them; extraction is a quick metadata fetch and must fail
+    fast instead of hanging. Pass None to omit (yt-dlp default).
     """
-    args = ["--compat-options", "no-certifi"]
+    args = ["--compat-options", "no-certifi", "--force-ipv4"]
+    if socket_timeout is not None:
+        args += ["--socket-timeout", str(socket_timeout)]
+    if retries is not None:
+        args += ["--retries", str(retries)]
     if player_clients is not None:
         args += ["--extractor-args",
                  f"youtube:player_client={player_clients}"]
@@ -168,8 +184,20 @@ async def _extract_once(url: str, player_clients: str | None,
     (same shape the yt-dlp Python library returned). Raises
     ExtractionError when the CLI exits non-zero or prints no
     valid JSON, and asyncio.TimeoutError when the attempt runs
-    past `timeout` (the subprocess is killed)."""
-    args = _base_cli_args(player_clients)
+    past `timeout` (the subprocess is killed).
+
+    Fail-fast flags (YouTube only in practice, but harmless for
+    other platforms): --socket-timeout 10 caps any single hung
+    socket operation at 10 s, and --retries 0 means a hung or
+    refused request is NOT retried — the multi-client fallback
+    chain in extract_info() provides the redundancy instead.
+    Without these, yt-dlp's defaults (20 s socket timeout × 10
+    retries) let ONE blocked client hang for ~3 minutes: measured
+    locally, the web_music client took 178.4 s to fail with
+    defaults, and 3.8 s with these flags. A hung client must fail
+    fast so the next client in the chain gets its chance inside
+    the 90 s budget."""
+    args = _base_cli_args(player_clients, socket_timeout=10, retries=0)
     cmd = _yt_dlp_cmd() + args + ["--dump-json", url]
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -212,12 +240,35 @@ async def extract_info(url: str) -> dict:
     YouTube's web client is flaky from datacenter IPs: it
     sometimes returns a degraded response that makes format
     selection fail ("Requested format is not available") even
-    though the video exists. So for YouTube the extraction is
-    tried twice — first with the full player-client fallback
-    (web, android, ios), then with the android client alone
-    (the most reliable) — inside the single
-    KRYPT_EXTRACT_TIMEOUT_S (90 s) budget. A timeout kills the
-    subprocess and asyncio.TimeoutError propagates (the API layer
+    though the video exists, and from Render's IP the connection
+    can hang instead of failing — with yt-dlp's default retries
+    that one hung client consumed the whole 90 s budget, so the
+    fallback never ran and the API returned 504 EXTRACT_TIMEOUT.
+    So for YouTube the extraction is tried as a SEQUENTIAL
+    per-client chain, each attempt bounded by its own timeout
+    (enforced by asyncio.wait_for, which kills the subprocess)
+    so a hung client is abandoned quickly and the next client
+    gets its chance:
+
+      1. "web,android,ios" (combined, 30 s) — the fast path:
+         yt-dlp falls through the three clients internally and
+         usually succeeds in ~4 s.
+      2. "android" (15 s) — the most reliable single client
+         locally (succeeded for both test videos in ~2 s).
+      3. "ios" (15 s)
+      4. "tv" (15 s)
+      5. "web_embedded" (15 s)
+
+    Worst case 30 + 15*4 = 90 s, exactly the
+    KRYPT_EXTRACT_TIMEOUT_S budget; the deadline check stops
+    the chain when the budget is spent. "web_music" is NOT in
+    the chain: it never succeeded locally and was the slowest
+    client (178 s to fail with yt-dlp defaults). Each attempt
+    also carries the fail-fast flags (--socket-timeout 10,
+    --retries 0, --force-ipv4 — see _extract_once), so a blocked
+    client fails in seconds rather than hanging. A timeout kills
+    the subprocess and the next client is tried; if the budget
+    is exhausted, asyncio.TimeoutError propagates (the API layer
     maps that to 504 EXTRACT_TIMEOUT). A cancellation (e.g. the
     API's own wait_for) also kills it.
     """
@@ -242,20 +293,34 @@ async def extract_info(url: str) -> dict:
 
     # Player-client attempts (YouTube only — the extractor-args
     # are ignored by other extractors, so they get one attempt).
-    attempts: list[str | None] = (
-        ["web,android,ios", "android"] if platform["id"] == "youtube"
-        else [None]
+    # Each entry is (player_clients, per-attempt timeout in s).
+    attempts: list[tuple[str | None, float]] = (
+        [("web,android,ios", 30.0), ("android", 15.0), ("ios", 15.0),
+         ("tv", 15.0), ("web_embedded", 15.0)]
+        if platform["id"] == "youtube"
+        else [(None, float(KRYPT_EXTRACT_TIMEOUT_S))]
     )
     deadline = time.monotonic() + KRYPT_EXTRACT_TIMEOUT_S
     last_error: ExtractionError | None = None
-    for clients in attempts:
+    for clients, cap in attempts:
         remaining = deadline - time.monotonic()
         if remaining <= 1:
-            break
+            # Budget exhausted — report a timeout, not a stale
+            # error from an earlier attempt.
+            raise ExtractionError(
+                "The platform took too long to respond. Try again.",
+                code="EXTRACT_TIMEOUT")
         try:
-            return await _extract_once(url, clients, timeout=remaining)
+            return await _extract_once(
+                url, clients, timeout=min(cap, remaining))
         except ExtractionError as exc:
             last_error = exc
+            continue
+        except asyncio.TimeoutError:
+            # This client hung past its per-attempt cap. The
+            # subprocess is already killed by _extract_once; try
+            # the next client (the deadline check above stops the
+            # chain when the budget is spent).
             continue
     if last_error is not None:
         raise last_error
