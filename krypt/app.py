@@ -13,6 +13,11 @@ Python environment runs `uvicorn krypt.app:app --host 0.0.0.0
   GET  /ping                  — minimal liveness probe; Render's
                                  health check and the self-ping
                                  task hit this
+  GET  /api/diag/youtube      — TEMPORARY diagnostic: raw DNS/TCP/
+                                 HTTP connectivity probe for
+                                 www.youtube.com vs www.tiktok.com
+                                 (see krypt/diag.py); remove once the
+                                 Render YouTube diagnosis is settled
   GET  /                        — Lux Media API landing page
                                  (static/index.html); the root
                                  serves the landing page, not JSON
@@ -60,6 +65,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import __version__, config, jobs
+from .diag import youtube_diag
 from .downloader import MAX_BYTES, cleanup_file, download_media
 
 # Make the app's own INFO logs visible. Uvicorn's logging config
@@ -399,6 +405,18 @@ def ping() -> dict:
     (healthCheckPath: /ping) and the self-ping task hit this
     endpoint."""
     return {"status": "ok"}
+
+
+@app.get("/api/diag/youtube")
+async def diag_youtube() -> dict:
+    """TEMPORARY diagnostic (see krypt/diag.py): probe raw
+    DNS/TCP/HTTP connectivity for www.youtube.com against the
+    www.tiktok.com control, to locate the Render YouTube
+    failure (DNS vs TCP connect vs HTTP). No query params, no
+    body, no auth — the API is public. Each step is capped at
+    10 s; worst case the whole call takes ~30 s. Remove this
+    route once the diagnosis is settled."""
+    return await youtube_diag()
 
 
 @app.get("/api/health")
