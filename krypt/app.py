@@ -467,8 +467,10 @@ async def extract(payload: ExtractRequest, request: Request):
     async def _extract_with_limit(url: str):
         # Semaphore + timeout bound the whole wait (queue + work),
         # so a burst of extractions cannot exhaust threads or hang.
+        # extract_info is async (yt-dlp CLI subprocess), so it is
+        # awaited directly — no thread needed.
         async with _extract_semaphore:
-            return await asyncio.to_thread(extract_info, url)
+            return await extract_info(url)
 
     try:
         info = await asyncio.wait_for(
@@ -516,7 +518,7 @@ async def download(
         raise exc
     try:
         path, filename, mime, _size = await asyncio.wait_for(
-            asyncio.to_thread(download_media, url, formatId, title),
+            download_media(url, formatId, title),
             timeout=config.KRYPT_DOWNLOAD_TIMEOUT_S,
         )
     except asyncio.TimeoutError:
@@ -585,10 +587,8 @@ async def _run_job(job_id: str, url: str, format_id: str, title: str) -> None:
         jobs.update_job(job_id, status="working", stage="extracting", progress=0)
         try:
             path, filename, _mime, _size = await asyncio.wait_for(
-                asyncio.to_thread(
-                    download_media, url, format_id, title,
-                    on_progress=_progress_hook(job_id),
-                ),
+                download_media(url, format_id, title,
+                               on_progress=_progress_hook(job_id)),
                 timeout=config.KRYPT_DOWNLOAD_TIMEOUT_S,
             )
         except asyncio.TimeoutError:

@@ -1,22 +1,28 @@
 """Extraction engine for KRYPT MEDIA DOWNLOADER.
 
-Uses yt-dlp as a Python library (the same engine the Termux sample
-uses via its CLI) to read public media metadata — title, thumbnail,
-available formats — without downloading anything yet.
+Uses the yt-dlp CLI (the same engine the user's Termux bot uses
+via its `download_video()` subprocess) to read public media
+metadata — title, thumbnail, available formats — without
+downloading anything yet. The CLI is run as an async subprocess
+(`asyncio.create_subprocess_exec`) and its `--dump-json` output
+is parsed into the same raw info dict the old Python-library
+code returned, so `normalise()` and the rest of the API keep
+working unchanged.
 
 Only public content is ever fetched. No credentials are used, no
 login is attempted, and no DRM or private-content restriction is
-bypassed: when a platform refuses, yt-dlp raises and the caller
-receives an honest error instead of a fabricated result.
+bypassed: when a platform refuses, yt-dlp exits non-zero and the
+caller receives an honest error instead of a fabricated result.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import shutil
 import subprocess
+import sys
 from functools import lru_cache
-
-import yt_dlp
 
 from .platforms import PLATFORMS
 
@@ -93,37 +99,131 @@ def ffmpeg_info() -> dict:
     }
 
 
-def _ydl_opts() -> dict:
-    opts: dict = {
-        "quiet": True,
-        "no_warnings": True,
-        "noplaylist": True,
-        "skip_download": True,
-        "socket_timeout": 15,
-        "retries": 3,
-        "ffmpeg_location": ffmpeg_path(),
-        # Never attempt logins or cookies; public content only.
-        "cookiesfrombrowser": None,
-        # Verify TLS against the OS trust store (which honours
-        # SSL_CERT_FILE) instead of certifi's bundled CAs, so
-        # environments with a local TLS-intercepting proxy (this
-        # sandbox's egress CA) verify correctly. Verification stays
-        # on — a bad cert still fails, honestly.
-        "compat_opts": {"no-certifi"},
-        # YouTube sometimes returns no usable player response to
-        # the web client from datacenter IPs (Render), failing with
-        # "Failed to extract any player response" / "No video
-        # formats found". Try web first (full format set), then
-        # fall back to the mobile clients, which are far less
-        # likely to be blocked. Scoped to YouTube only; other
-        # platforms are unaffected.
-        "extractor_args": {"youtube": {"player_client": ["web", "android", "ios"]}},
-    }
-    return opts
+def _yt_dlp_cmd() -> list[str]:
+    """The yt-dlp CLI invocation. The pip package installs a
+    `yt-dlp` console script on PATH (venv and the Docker image);
+    if it is not on PATH, fall back to running the module with
+    the current interpreter — same package, same version."""
+    binary = shutil.which("yt-dlp")
+    if binary:
+        return [binary]
+    return [sys.executable, "-m", "yt_dlp"]
 
 
-def extract_info(url: str) -> dict:
-    """Run yt-dlp and return the raw info dict for a URL."""
+def _base_cli_args(player_clients: str | None = "web,android,ios") -> list[str]:
+    """CLI flags shared by extraction and download (the bot's
+    `download_video()` used the same engine via the CLI).
+
+    --compat-options no-certifi: verify TLS against the OS trust
+    store (which honours SSL_CERT_FILE) instead of certifi's
+    bundled CAs, so environments with a local TLS-intercepting
+    proxy (this sandbox's egress CA) verify correctly.
+    Verification stays on — a bad cert still fails, honestly.
+    --extractor-args youtube:player_client=...: YouTube sometimes
+    returns no usable player response to the web client from
+    datacenter IPs (Render), failing with "Failed to extract any
+    player response" / "No video formats found". Try web first
+    (full format set), then fall back to the mobile clients,
+    which are far less likely to be blocked. Scoped to YouTube
+    only; other platforms are unaffected. Pass None to omit the
+    extractor-args entirely.
+    """
+    args = ["--compat-options", "no-certifi"]
+    if player_clients is not None:
+        args += ["--extractor-args",
+                 f"youtube:player_client={player_clients}"]
+    args += ["--no-playlist", "--no-warnings"]
+    return args
+
+
+def _kill_proc(proc: asyncio.subprocess.Process) -> None:
+    """Best-effort kill of a still-running subprocess (timeout or
+    cancellation). The event loop reaps the child; the shielded
+    wait avoids a second CancelledError while cleaning up."""
+    if proc.returncode is not None:
+        return
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        return
+
+    async def _wait() -> None:
+        try:
+            await asyncio.shield(proc.wait())
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    loop.create_task(_wait())
+
+
+async def _extract_once(url: str, player_clients: str | None,
+                        timeout: float) -> dict:
+    """One `yt-dlp --dump-json` attempt. Returns the raw info dict
+    (same shape the yt-dlp Python library returned). Raises
+    ExtractionError when the CLI exits non-zero or prints no
+    valid JSON, and asyncio.TimeoutError when the attempt runs
+    past `timeout` (the subprocess is killed)."""
+    args = _base_cli_args(player_clients)
+    cmd = _yt_dlp_cmd() + args + ["--dump-json", url]
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        _kill_proc(proc)
+        raise
+    if proc.returncode != 0:
+        raise ExtractionError(
+            _friendly_message(stderr.decode(errors="ignore")))
+    text = stdout.decode(errors="ignore")
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            info = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(info, dict):
+            return info
+    raise ExtractionError(
+        _friendly_message(stderr.decode(errors="ignore")))
+
+
+async def extract_info(url: str) -> dict:
+    """Run `yt-dlp --dump-json` and return the raw info dict.
+
+    The CLI prints the video's info as one JSON object on stdout
+    (with --no-playlist there is exactly one, even for a playlist
+    URL — only the first video is extracted). That dict is the
+    same shape the yt-dlp Python library returned, so normalise()
+    and the API keep working unchanged.
+
+    YouTube's web client is flaky from datacenter IPs: it
+    sometimes returns a degraded response that makes format
+    selection fail ("Requested format is not available") even
+    though the video exists. So for YouTube the extraction is
+    tried twice — first with the full player-client fallback
+    (web, android, ios), then with the android client alone
+    (the most reliable) — inside the single
+    KRYPT_EXTRACT_TIMEOUT_S (90 s) budget. A timeout kills the
+    subprocess and asyncio.TimeoutError propagates (the API layer
+    maps that to 504 EXTRACT_TIMEOUT). A cancellation (e.g. the
+    API's own wait_for) also kills it.
+    """
+    import time
+
+    from .config import KRYPT_EXTRACT_TIMEOUT_S
     from .platforms import detect_platform, rewrite_url
 
     # Defence in depth: the API layer validates the URL against
@@ -139,13 +239,29 @@ def extract_info(url: str) -> dict:
             "That link is not from a supported platform.",
             code="UNSUPPORTED_PLATFORM")
     url = rewrite_url(platform["id"], url)
-    try:
-        with yt_dlp.YoutubeDL(_ydl_opts()) as ydl:
-            return ydl.extract_info(url, download=False)
-    except yt_dlp.utils.DownloadError as exc:
-        raise ExtractionError(_friendly_message(str(exc))) from exc
-    except Exception as exc:  # noqa: BLE001 - surface as honest error
-        raise ExtractionError(_friendly_message(str(exc))) from exc
+
+    # Player-client attempts (YouTube only — the extractor-args
+    # are ignored by other extractors, so they get one attempt).
+    attempts: list[str | None] = (
+        ["web,android,ios", "android"] if platform["id"] == "youtube"
+        else [None]
+    )
+    deadline = time.monotonic() + KRYPT_EXTRACT_TIMEOUT_S
+    last_error: ExtractionError | None = None
+    for clients in attempts:
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            break
+        try:
+            return await _extract_once(url, clients, timeout=remaining)
+        except ExtractionError as exc:
+            last_error = exc
+            continue
+    if last_error is not None:
+        raise last_error
+    raise ExtractionError(
+        "The platform took too long to respond. Try again.",
+        code="EXTRACT_TIMEOUT")
 
 
 def _friendly_message(raw: str) -> str:
