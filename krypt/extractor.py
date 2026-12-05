@@ -19,12 +19,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import shutil
 import subprocess
 import sys
+import time
 from functools import lru_cache
 
 from .platforms import PLATFORMS
+
+logger = logging.getLogger(__name__)
 
 # Formats we never offer as downloads.
 _IMAGE_EXTS = {"jpg", "jpeg", "png", "webp"}
@@ -110,9 +114,42 @@ def _yt_dlp_cmd() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
+# Chars of a failed CLI run's stderr kept in the app log. The
+# tail is the useful part (yt-dlp prints the ERROR line last);
+# the full stderr is never logged, so a huge response cannot
+# flood the logs.
+_STDERR_LOG_MAX = 2000
+
+
+def _key_error_line(stderr_text: str) -> str:
+    """The most informative line from yt-dlp's stderr: the last
+    line starting with 'ERROR:' if present, else the last
+    non-empty line, truncated to 300 chars. '' when stderr is
+    empty. Used in the one-line per-attempt log summary."""
+    lines = [ln.strip() for ln in stderr_text.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    for ln in reversed(lines):
+        if ln.startswith("ERROR:"):
+            return ln[:300]
+    return lines[-1][:300]
+
+
+@lru_cache(maxsize=1)
+def _curl_cffi_available() -> bool:
+    """Whether curl_cffi is importable. yt-dlp's --impersonate
+    needs it; when it is absent we must NOT pass --impersonate
+    (yt-dlp would fail every extraction). Cached — the answer
+    cannot change while the process runs."""
+    import importlib.util
+
+    return importlib.util.find_spec("curl_cffi") is not None
+
+
 def _base_cli_args(player_clients: str | None = "web,android,ios",
                    socket_timeout: int | None = None,
-                   retries: int | None = None) -> list[str]:
+                   retries: int | None = None,
+                   impersonate: str | None = None) -> list[str]:
     """CLI flags shared by extraction and download (the bot's
     `download_video()` used the same engine via the CLI).
 
@@ -139,12 +176,22 @@ def _base_cli_args(player_clients: str | None = "web,android,ios",
     retries) because a large file download legitimately needs
     them; extraction is a quick metadata fetch and must fail
     fast instead of hanging. Pass None to omit (yt-dlp default).
+    --impersonate <browser>: makes the request present as a real
+    browser (Chrome's TLS fingerprint via curl-cffi) instead of
+    Python's default HTTP client, which datacenter IPs are
+    sometimes blocked on. Only set by the extractor for YouTube
+    (see extract_info); the downloader and other platforms do
+    not pass it. Silently omitted when curl_cffi is not
+    installed, so a missing optional dependency can never break
+    extraction. Pass None to omit.
     """
     args = ["--compat-options", "no-certifi", "--force-ipv4"]
     if socket_timeout is not None:
         args += ["--socket-timeout", str(socket_timeout)]
     if retries is not None:
         args += ["--retries", str(retries)]
+    if impersonate is not None and _curl_cffi_available():
+        args += ["--impersonate", impersonate]
     if player_clients is not None:
         args += ["--extractor-args",
                  f"youtube:player_client={player_clients}"]
@@ -179,7 +226,8 @@ def _kill_proc(proc: asyncio.subprocess.Process) -> None:
 
 
 async def _extract_once(url: str, player_clients: str | None,
-                        timeout: float) -> dict:
+                        timeout: float,
+                        impersonate: str | None = None) -> dict:
     """One `yt-dlp --dump-json` attempt. Returns the raw info dict
     (same shape the yt-dlp Python library returned). Raises
     ExtractionError when the CLI exits non-zero or prints no
@@ -196,8 +244,25 @@ async def _extract_once(url: str, player_clients: str | None,
     locally, the web_music client took 178.4 s to fail with
     defaults, and 3.8 s with these flags. A hung client must fail
     fast so the next client in the chain gets its chance inside
-    the 90 s budget."""
-    args = _base_cli_args(player_clients, socket_timeout=10, retries=0)
+    the 90 s budget.
+
+    Logging (diagnostic only — the API response, error codes and
+    timeouts are unchanged): every attempt logs exactly one
+    summary line (client, duration, outcome, and the key error
+    line on failure) at INFO on success and WARNING on
+    failure/timeout. On failure the CLI's stderr tail (last
+    ~2000 chars) is logged as a second WARNING line, so the
+    underlying yt-dlp error is visible in the service logs —
+    previously the stderr was swallowed and Render's logs showed
+    only the API's 502/504 with no cause. On timeout no stderr
+    exists (the process was killed mid-flight), so the summary
+    line notes that.
+    """
+    started = time.monotonic()
+    label = player_clients or "default"
+    short_url = url if len(url) <= 150 else url[:147] + "..."
+    args = _base_cli_args(player_clients, socket_timeout=10, retries=0,
+                          impersonate=impersonate)
     cmd = _yt_dlp_cmd() + args + ["--dump-json", url]
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -209,10 +274,24 @@ async def _extract_once(url: str, player_clients: str | None,
             proc.communicate(), timeout=timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError):
         _kill_proc(proc)
+        logger.warning(
+            "yt-dlp extract timeout: client=%s duration=%.1fs url=%s "
+            "(no stderr captured — process killed)",
+            label, time.monotonic() - started, short_url)
         raise
+    elapsed = time.monotonic() - started
+    err_text = stderr.decode(errors="ignore")
     if proc.returncode != 0:
+        logger.warning(
+            "yt-dlp extract failed: client=%s duration=%.1fs url=%s "
+            "error=%s",
+            label, elapsed, short_url, _key_error_line(err_text))
+        if err_text.strip():
+            logger.warning(
+                "yt-dlp extract stderr (client=%s, last %d chars): %s",
+                label, _STDERR_LOG_MAX, err_text[-_STDERR_LOG_MAX:])
         raise ExtractionError(
-            _friendly_message(stderr.decode(errors="ignore")))
+            _friendly_message(err_text))
     text = stdout.decode(errors="ignore")
     for line in text.splitlines():
         line = line.strip()
@@ -223,9 +302,22 @@ async def _extract_once(url: str, player_clients: str | None,
         except json.JSONDecodeError:
             continue
         if isinstance(info, dict):
+            logger.info(
+                "yt-dlp extract ok: client=%s duration=%.1fs url=%s "
+                "title=%s",
+                label, elapsed, short_url,
+                str(info.get("title") or "")[:80])
             return info
+    logger.warning(
+        "yt-dlp extract failed (no JSON): client=%s duration=%.1fs "
+        "url=%s error=%s",
+        label, elapsed, short_url, _key_error_line(err_text))
+    if err_text.strip():
+        logger.warning(
+            "yt-dlp extract stderr (client=%s, last %d chars): %s",
+            label, _STDERR_LOG_MAX, err_text[-_STDERR_LOG_MAX:])
     raise ExtractionError(
-        _friendly_message(stderr.decode(errors="ignore")))
+        _friendly_message(err_text))
 
 
 async def extract_info(url: str) -> dict:
@@ -266,14 +358,16 @@ async def extract_info(url: str) -> dict:
     client (178 s to fail with yt-dlp defaults). Each attempt
     also carries the fail-fast flags (--socket-timeout 10,
     --retries 0, --force-ipv4 — see _extract_once), so a blocked
-    client fails in seconds rather than hanging. A timeout kills
+    client fails in seconds rather than hanging. Every YouTube
+    attempt also carries --impersonate chrome (curl-cffi), so the
+    request presents as a real Chrome browser instead of
+    Python's default HTTP client — YouTube may be blocking on
+    the TLS fingerprint. A timeout kills
     the subprocess and the next client is tried; if the budget
     is exhausted, asyncio.TimeoutError propagates (the API layer
     maps that to 504 EXTRACT_TIMEOUT). A cancellation (e.g. the
     API's own wait_for) also kills it.
     """
-    import time
-
     from .config import KRYPT_EXTRACT_TIMEOUT_S
     from .platforms import detect_platform, rewrite_url
 
@@ -312,7 +406,9 @@ async def extract_info(url: str) -> dict:
                 code="EXTRACT_TIMEOUT")
         try:
             return await _extract_once(
-                url, clients, timeout=min(cap, remaining))
+                url, clients, timeout=min(cap, remaining),
+                impersonate=("chrome" if platform["id"] == "youtube"
+                             else None))
         except ExtractionError as exc:
             last_error = exc
             continue
@@ -323,7 +419,17 @@ async def extract_info(url: str) -> dict:
             # chain when the budget is spent).
             continue
     if last_error is not None:
+        if len(attempts) > 1:
+            logger.warning(
+                "extract chain exhausted: platform=%s attempts=%d "
+                "last=%s",
+                platform["id"], len(attempts), last_error.code)
         raise last_error
+    if len(attempts) > 1:
+        logger.warning(
+            "extract chain exhausted (all timeouts): platform=%s "
+            "attempts=%d",
+            platform["id"], len(attempts))
     raise ExtractionError(
         "The platform took too long to respond. Try again.",
         code="EXTRACT_TIMEOUT")
