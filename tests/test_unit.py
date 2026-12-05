@@ -202,8 +202,8 @@ def test_format_chain_best_is_reference_verbatim():
     chain = build_format_chain("best")
     assert [fmt for fmt, _ in chain] == REFERENCE_CHAIN
     assert [fmt for fmt, _ in chain] == FALLBACK_FORMATS
-    for _, extras in chain:
-        assert extras["merge_output_format"] == "mp4"
+    for _, args in chain:
+        assert args == ["--merge-output-format", "mp4"]
 
 
 def test_format_chain_concrete_prepends_then_falls_back():
@@ -212,14 +212,17 @@ def test_format_chain_concrete_prepends_then_falls_back():
     assert fmts[0] == "230+ba/b"
     assert fmts[1] == "230"
     assert fmts[2:] == REFERENCE_CHAIN
-    assert all(e["merge_output_format"] == "mp4" for _, e in chain)
+    assert all(a == ["--merge-output-format", "mp4"] for _, a in chain)
 
 
 def test_format_chain_audio():
     chain = build_format_chain("audio")
     assert chain[0][0] == "ba/b"
-    assert chain[0][1]["postprocessors"][0]["key"] == "FFmpegExtractAudio"
-    assert chain[0][1]["postprocessors"][0]["preferredcodec"] == "mp3"
+    assert chain[0][1] == ["--extract-audio", "--audio-format", "mp3",
+                           "--audio-quality", "192K"]
+    assert chain[1][0] == "bestaudio/best"
+    assert chain[1][1] == ["--extract-audio", "--audio-format", "mp3",
+                           "--audio-quality", "192K"]
 
 
 # ---------------------------------------------------------------------------
@@ -445,27 +448,22 @@ def test_job_store_cap_evicts_oldest():
 # ---------------------------------------------------------------------------
 
 def test_failed_download_leaves_no_temp_dir(monkeypatch):
+    """Every CLI attempt fails (non-zero exit): download_media
+    must raise ExtractionError AND leave no temp dir behind."""
+    import asyncio
     import tempfile
-
-    import yt_dlp
 
     from krypt.downloader import download_media
     from krypt.extractor import ExtractionError
 
-    class FailingYDL:
-        def __init__(self, *args, **kwargs):
-            raise yt_dlp.utils.DownloadError("boom: no such video")
+    async def _failing_cli(cmd, on_progress=None):
+        return 1, "ERROR: [youtube] x: boom: no such video"
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    monkeypatch.setattr("krypt.downloader.yt_dlp.YoutubeDL", FailingYDL)
+    monkeypatch.setattr("krypt.downloader._run_ytdlp_cli", _failing_cli)
     before = set(Path(tempfile.gettempdir()).glob("krypt-dl-*"))
     try:
-        download_media("https://www.youtube.com/watch?v=doesnotexist", "best")
+        asyncio.run(download_media(
+            "https://www.youtube.com/watch?v=doesnotexist", "best"))
     except ExtractionError:
         pass
     else:
@@ -761,8 +759,8 @@ def test_job_timeout_marks_error_and_releases_slot(monkeypatch):
     monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
     monkeypatch.setattr(config, "KRYPT_DOWNLOAD_TIMEOUT_S", 1)
 
-    def slow(*args, **kwargs):
-        time.sleep(3)
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(3)
 
     monkeypatch.setattr(krypt.app, "download_media", slow)
     job = jobs.create_job("https://www.youtube.com/watch?v=x", "best", "")
@@ -794,8 +792,8 @@ def test_job_cancel_releases_slot(monkeypatch):
     monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
     monkeypatch.setattr(config, "KRYPT_DOWNLOAD_TIMEOUT_S", 600)
 
-    def slow(*args, **kwargs):
-        time.sleep(2)
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(2)
 
     monkeypatch.setattr(krypt.app, "download_media", slow)
     job = jobs.create_job("https://www.youtube.com/watch?v=x", "best", "")
@@ -823,21 +821,26 @@ def test_job_cancel_releases_slot(monkeypatch):
 
 
 def test_downloader_rejects_unvalidated_url_and_bad_format():
-    """The library itself refuses non-platform URLs and bad format
-    ids, even when called directly without the API layer."""
+    """The downloader/extractor refuse non-platform URLs and bad
+    format ids, even when called directly without the API layer.
+    Both are async now (CLI subprocess), so they are awaited."""
+    import asyncio
+
     import pytest
 
     from krypt.downloader import download_media
     from krypt.extractor import ExtractionError, extract_info
 
     with pytest.raises(ExtractionError) as excinfo:
-        extract_info("https://upload.wikimedia.org/wikipedia/commons/a.jpg")
+        asyncio.run(extract_info(
+            "https://upload.wikimedia.org/wikipedia/commons/a.jpg"))
     assert excinfo.value.code == "UNSUPPORTED_PLATFORM"
 
     with pytest.raises(ExtractionError) as excinfo:
-        download_media("https://www.youtube.com/watch?v=x", "bad id!")
+        asyncio.run(download_media(
+            "https://www.youtube.com/watch?v=x", "bad id!"))
     assert excinfo.value.code == "INVALID_FORMAT"
 
     with pytest.raises(ExtractionError) as excinfo:
-        download_media("https://example.com/video/1", "best")
+        asyncio.run(download_media("https://example.com/video/1", "best"))
     assert excinfo.value.code == "UNSUPPORTED_PLATFORM"

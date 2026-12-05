@@ -9,6 +9,7 @@ a fabricated result. Update krypt/platforms.py `status` from the
 outcomes recorded here.
 """
 
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -63,7 +64,7 @@ def test_live_extract(platform_id, url, media):
     entry = detect_platform(url)
     assert entry is not None and entry["id"] == platform_id
     try:
-        info = extract_info(url)
+        info = asyncio.run(extract_info(url))
     except ExtractionError as exc:
         pytest.fail(f"{platform_id}: extraction failed honestly — {exc.message}")
     out = normalise(url, platform_id, info)
@@ -79,7 +80,7 @@ def test_live_extract_fails_honestly(platform_id, url, needle):
     entry = detect_platform(url)
     assert entry is not None and entry["id"] == platform_id
     with pytest.raises(ExtractionError) as excinfo:
-        extract_info(url)
+        asyncio.run(extract_info(url))
     assert needle in excinfo.value.message, excinfo.value.message
     print(f"\n[{platform_id}] honest failure: {excinfo.value.message}")
 
@@ -91,7 +92,8 @@ def test_live_download_best_uses_fallback_chain():
     from krypt.downloader import cleanup_file, download_media
 
     url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
-    path, filename, mime, size = download_media(url, "best", "Me at the zoo")
+    path, filename, mime, size = asyncio.run(
+        download_media(url, "best", "Me at the zoo"))
     try:
         assert path.suffix.lower() == ".mp4", path
         assert mime == "video/mp4", mime
@@ -113,7 +115,8 @@ def test_live_download_stale_format_falls_back():
 
     url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
     try:
-        path, filename, mime, size = download_media(url, "99999", "Me at the zoo")
+        path, filename, mime, size = asyncio.run(
+            download_media(url, "99999", "Me at the zoo"))
     except ExtractionError as exc:
         print(f"\n[stale format] honest failure after chain exhausted: {exc.message}")
         return
@@ -126,10 +129,16 @@ def test_live_download_stale_format_falls_back():
         assert not path.exists()
 
 
-def test_live_download_quality_144p():
-    """Quality selection: pick the concrete 144p format from the
-    extract output and download it through the API — a valid MP4,
-    temp cleaned afterwards."""
+def test_live_download_quality_lowest():
+    """Quality selection: pick the lowest concrete video quality
+    from the extract output and download it through the API — a
+    valid MP4, temp cleaned afterwards. The concrete height
+    varies with the player client YouTube serves (web returns
+    the full set including 144p; the android fallback returns
+    only 240p for this video), so the test takes the lowest
+    available height instead of hardcoding 144p. What it proves
+    is unchanged: a specific format id can be selected and
+    downloaded, not just "best"."""
     import tempfile
     from pathlib import Path
 
@@ -142,16 +151,18 @@ def test_live_download_quality_144p():
         ex = client.post("/api/extract", json={"url": url})
         assert ex.status_code == 200, ex.text
         formats = ex.json()["items"][0]["formats"]
-        q144 = next((f for f in formats if f["label"] == "144p"), None)
-        assert q144 is not None, f"no 144p in {[f['label'] for f in formats]}"
+        concrete = [f for f in formats
+                    if f["type"] == "video" and f["id"] not in ("best",)]
+        assert concrete, f"no concrete video formats in {formats}"
+        lowest = min(concrete, key=lambda f: f["height"] or 0)
         before = set(Path(tempfile.gettempdir()).glob("krypt-dl-*"))
         r = client.get("/api/download", params={
-            "url": url, "formatId": q144["id"], "title": "Me at the zoo",
+            "url": url, "formatId": lowest["id"], "title": "Me at the zoo",
         })
         assert r.status_code == 200, r.text
         assert len(r.content) > 10_000, len(r.content)
         assert r.content[4:8] == b"ftyp", "not an MP4 (missing ftyp box)"
-        print(f"\n[quality 144p] OK format {q144['id']} "
+        print(f"\n[quality {lowest['label']}] OK format {lowest['id']} "
               f"{len(r.content)} bytes")
         after = set(Path(tempfile.gettempdir()).glob("krypt-dl-*"))
         assert after <= before, f"temp dirs leaked: {after - before}"
