@@ -60,8 +60,12 @@ else:
 KRYPT_MAX_DOWNLOAD_MB: int = _int("KRYPT_MAX_DOWNLOAD_MB", 400)
 MAX_BYTES: int = KRYPT_MAX_DOWNLOAD_MB * 1024 * 1024
 
-# Per-request timeouts (seconds).
-KRYPT_EXTRACT_TIMEOUT_S: int = _int("KRYPT_EXTRACT_TIMEOUT_S", 30)
+# Per-request timeouts (seconds). Extraction gets 90s because
+# the YouTube player-client fallback (web, then android, then
+# ios) can take well over 30s when YouTube is slow to respond
+# from a datacenter IP; cutting it off at 30s turns a slow-but-
+# working extraction into a 504.
+KRYPT_EXTRACT_TIMEOUT_S: int = _int("KRYPT_EXTRACT_TIMEOUT_S", 90)
 KRYPT_DOWNLOAD_TIMEOUT_S: int = _int("KRYPT_DOWNLOAD_TIMEOUT_S", 600)
 
 # How many downloads (legacy endpoint + jobs) may run at once.
