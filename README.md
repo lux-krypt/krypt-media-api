@@ -80,7 +80,7 @@ defaults (see `.env.example` and `krypt/config.py`):
 | `KRYPT_ENV` | `production` | `development` also allows local origins through CORS. |
 | `CORS_ORIGINS` | `["*"]` (all origins) | Comma-separated exact origins. Unset/empty = allow all origins. Set it to narrow access. |
 | `KRYPT_MAX_DOWNLOAD_MB` | `400` | Download size cap (MB). |
-| `KRYPT_EXTRACT_TIMEOUT_S` | `30` | Extraction timeout (s). |
+| `KRYPT_EXTRACT_TIMEOUT_S` | `90` | Extraction timeout (s). |
 | `KRYPT_DOWNLOAD_TIMEOUT_S` | `600` | Download timeout (s). |
 | `KRYPT_MAX_CONCURRENT_DOWNLOADS` | `2` | Simultaneous downloads (sync + jobs); further attempts get 429. |
 | `KRYPT_MAX_CONCURRENT_EXTRACTS` | `4` | Simultaneous extractions. |
