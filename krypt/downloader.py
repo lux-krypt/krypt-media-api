@@ -118,6 +118,10 @@ def _base_opts(tmpdir: Path, on_progress=None) -> dict:
         "restrictfilenames": False,
         # Verify TLS against the OS trust store (see extractor).
         "compat_opts": {"no-certifi"},
+        # Same YouTube player-client fallback as the extractor:
+        # the download re-extracts the video, so it needs the same
+        # resilient clients or it fails the same way on Render.
+        "extractor_args": {"youtube": {"player_client": ["web", "android", "ios"]}},
     }
     if on_progress is not None:
         opts["progress_hooks"] = [on_progress]

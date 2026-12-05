@@ -110,6 +110,14 @@ def _ydl_opts() -> dict:
         # sandbox's egress CA) verify correctly. Verification stays
         # on — a bad cert still fails, honestly.
         "compat_opts": {"no-certifi"},
+        # YouTube sometimes returns no usable player response to
+        # the web client from datacenter IPs (Render), failing with
+        # "Failed to extract any player response" / "No video
+        # formats found". Try web first (full format set), then
+        # fall back to the mobile clients, which are far less
+        # likely to be blocked. Scoped to YouTube only; other
+        # platforms are unaffected.
+        "extractor_args": {"youtube": {"player_client": ["web", "android", "ios"]}},
     }
     return opts
 
