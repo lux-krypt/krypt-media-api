@@ -10,6 +10,9 @@ service directly.
   GET  /ping                  — minimal liveness probe (open, no
                                  auth); Render's health check and
                                  the self-ping task hit this
+  GET  /                        — API documentation + testing
+                                 interface (static/index.html); the
+                                 root serves the docs UI, not JSON
   GET  /api/health            — engine status, uptime, disk, jobs
   GET  /api/health/live       — 200 while the process responds
   GET  /api/health/ready      — 200 only when the worker can serve
@@ -425,6 +428,23 @@ def _validate_url(raw_url: str):
 # ---------------------------------------------------------------------------
 # Ping + health
 # ---------------------------------------------------------------------------
+
+_DOCS_DIR = Path(__file__).resolve().parent.parent / "static"
+_DOCS_INDEX = _DOCS_DIR / "index.html"
+
+
+@app.get("/")
+def docs_index():
+    """API documentation + testing interface (static/index.html).
+
+    Single self-contained file (inline CSS + JS, no external
+    assets): live status, auth, every endpoint with real
+    request/response examples, an interactive tester, copyable
+    code examples, the error reference and the usage limits.
+    The root previously returned 404; it now serves the docs UI.
+    No API behaviour changes."""
+    return FileResponse(_DOCS_INDEX, media_type="text/html")
+
 
 @app.get("/ping")
 def ping() -> dict:
