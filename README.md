@@ -44,9 +44,9 @@ Failures never return fabricated results.
 ## API landing page
 
 Open the API root in a browser — `https://krypt-media-api.onrender.com/`
-— for the minimal Lux Media API landing page: a futuristic dark
-glassmorphism interface (one large floating glass panel, chrome
-spheres and metallic rings behind it, black-and-white only) with
+— for the minimal KRYPT MEDIA API landing page: a premium dark
+smoked-glass interface (one large floating glass panel, dimmed
+chrome spheres and metallic rings behind it, black-and-white only) with
 the base endpoint and a copy button, short how-to-use steps with
 one curl example, and an interactive tester (paste a video URL;
 it extracts, creates a job, polls until done, and gives you the
