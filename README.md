@@ -44,13 +44,14 @@ Failures never return fabricated results.
 ## API landing page
 
 Open the API root in a browser — `https://krypt-media-api.onrender.com/`
-— for the minimal KRYPT MEDIA API landing page: a premium dark
-smoked-glass interface (one large floating glass panel, dimmed
-chrome spheres and metallic rings behind it, black-and-white only) with
+— for the minimal KRYPT MEDIA API landing page: a clean, premium
+black-and-white interface (dark background, white typography, subtle
+grey borders, restrained glass panels, black-and-white only) with
 the base endpoint and a copy button, short how-to-use steps with
 one curl example, and an interactive tester (paste a video URL;
 it extracts, creates a job, polls until done, and gives you the
-download URL — no key needed). The page is a single self-contained
+download URL — no key needed), with a lightweight loading stage
+indicator that follows the real request progress. The page is a single self-contained
 file (`static/index.html`, no external assets) served by `GET /`.
 
 ## Quick start (local)
