@@ -58,7 +58,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  input[type="text"], input[type="url"], input[type="password"] {
+  input[type="text"], input[type="url"] {
     width: 100%;
     background: rgba(0,0,0,0.45);
     border: 1px solid rgba(255,255,255,0.12);
@@ -104,14 +104,6 @@
   .btn:disabled { opacity: .45; cursor: not-allowed; }
   .btn-block { width: 100%; padding: 13px; font-size: 15px; margin-top: 18px; }
   .btn-small { padding: 7px 12px; font-size: 12.5px; border-radius: 10px; }
-
-  .keyrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; }
-  .remember {
-    display: flex; align-items: center; gap: 8px;
-    margin: 0; color: #9a9a9a; font-size: 13px;
-    letter-spacing: 0; text-transform: none; font-weight: 400; cursor: pointer;
-  }
-  .remember input { accent-color: #fff; width: 15px; height: 15px; margin: 0; }
 
   ol.steps { margin: 0 0 16px; padding-left: 20px; color: #ddd; font-size: 14px; line-height: 1.7; }
   ol.steps li { margin-bottom: 6px; }
@@ -190,7 +182,7 @@
     <h2>How to Use</h2>
     <ol class="steps">
       <li>Copy the endpoint above.</li>
-      <li>Send requests with your API key in the <code>X-KRYPT-Api-Key</code> header. Your key lives in Render &rarr; Environment &rarr; <code>KRYPT_API_KEY</code>.</li>
+      <li>Send a request — no key, no login, no registration.</li>
       <li>Extract a link, then download the result.</li>
     </ol>
     <div class="codehead">
@@ -199,7 +191,6 @@
     </div>
     <pre class="code"><code id="curlExample">curl -X POST https://krypt-media-api.onrender.com/api/extract \
   -H "Content-Type: application/json" \
-  -H "X-KRYPT-Api-Key: YOUR_API_KEY" \
   -d '{"url": "https://www.youtube.com/watch?v=jNQXAC9IVRw"}'</code></pre>
   </section>
 
@@ -212,13 +203,6 @@
 
     <label for="platform">Platform</label>
     <input id="platform" type="text" readonly value="YouTube" aria-readonly="true">
-
-    <label for="apiKey">API Key</label>
-    <input id="apiKey" type="password" placeholder="Paste your key from Render → Environment → KRYPT_API_KEY" autocomplete="off" spellcheck="false">
-    <div class="keyrow">
-      <label class="remember"><input id="rememberKey" type="checkbox"> Remember on this device</label>
-      <button id="clearKey" class="btn btn-small" type="button">Clear</button>
-    </div>
 
     <button id="execute" class="btn btn-block" type="button">Execute</button>
 
@@ -242,7 +226,7 @@
         <button id="copyDownload" class="btn" type="button">Copy</button>
         <button id="downloadBtn" class="btn" type="button">Download</button>
       </div>
-      <p class="note">This link needs the API key header, so opening it in a plain browser tab returns 401 — use the Download button to get the file.</p>
+      <p class="note">This link opens and downloads directly in a browser tab — no key, no login.</p>
     </div>
   </section>
 
@@ -280,7 +264,6 @@
   /* Integration example — uses the live origin. */
   var curlText = "curl -X POST " + ORIGIN + "/api/extract \\\n" +
     "  -H \"Content-Type: application/json\" \\\n" +
-    "  -H \"X-KRYPT-Api-Key: YOUR_API_KEY\" \\\n" +
     "  -d '{\"url\": \"https://www.youtube.com/watch?v=jNQXAC9IVRw\"}'";
   $("curlExample").textContent = curlText;
 
@@ -331,30 +314,6 @@
   videoUrlEl.addEventListener("input", refreshPlatform);
   refreshPlatform();
 
-  /* API key — browser only, memory by default, localStorage only
-     when "Remember on this device" is ticked. No key is ever in
-     this page's source. */
-  var apiKeyEl = $("apiKey"), rememberEl = $("rememberKey");
-  var STORAGE_KEY = "lux_media_api_key";
-  try {
-    var saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) { apiKeyEl.value = saved; rememberEl.checked = true; }
-  } catch (e) {}
-  function persistKey() {
-    try {
-      if (rememberEl.checked && apiKeyEl.value) localStorage.setItem(STORAGE_KEY, apiKeyEl.value);
-      else localStorage.removeItem(STORAGE_KEY);
-    } catch (e) {}
-  }
-  apiKeyEl.addEventListener("input", persistKey);
-  rememberEl.addEventListener("change", persistKey);
-  $("clearKey").addEventListener("click", function () {
-    apiKeyEl.value = "";
-    rememberEl.checked = false;
-    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-    apiKeyEl.focus();
-  });
-
   /* Terminal — real status lines only, timestamped. */
   var terminalEl = $("terminal");
   function stamp() { return new Date().toTimeString().slice(0, 8); }
@@ -397,19 +356,18 @@
   var executeBtn = $("execute");
   var downloadBox = $("downloadBox"), downloadUrlEl = $("downloadUrl"),
       downloadBtn = $("downloadBtn");
-  var currentDownloadPath = null, currentKey = null;
+  var currentDownloadPath = null;
 
-  /* Download the finished file with the API key header — the only
-     way to fetch it, since the link alone returns 401. The job's
-     file is served once, then deleted, so the button disables
-     after a successful download. */
+  /* Download the finished file — the link works directly, no key
+     needed. The job's file is served once, then deleted, so the
+     button disables after a successful download. */
   downloadBtn.addEventListener("click", async function () {
-    if (!currentDownloadPath || !currentKey) return;
+    if (!currentDownloadPath) return;
     downloadBtn.disabled = true;
     downloadBtn.textContent = "Downloading…";
-    log("→ GET " + currentDownloadPath + " (with API key)");
+    log("→ GET " + currentDownloadPath);
     try {
-      var res = await fetch(ORIGIN + currentDownloadPath, { headers: { "X-KRYPT-Api-Key": currentKey } });
+      var res = await fetch(ORIGIN + currentDownloadPath);
       if (!res.ok) {
         var err = null; try { err = await res.json(); } catch (e) {}
         log("✕ Download failed: " + res.status + " " + res.statusText + (err ? " · " + JSON.stringify(err) : ""));
@@ -435,7 +393,6 @@
   /* The real flow: extract → create job → poll until done/error. */
   executeBtn.addEventListener("click", async function () {
     var url = videoUrlEl.value.trim();
-    var key = apiKeyEl.value.trim();
 
     terminalEl.hidden = false; terminalEl.innerHTML = "";
     resultsEl.hidden = true; extractJsonEl.textContent = "";
@@ -451,8 +408,6 @@
     }
 
     if (!url) { log("✕ Paste a video URL first."); fail(); return; }
-    if (!key) { log("✕ Paste your API key first."); fail(); return; }
-    currentKey = key;
 
     try {
       /* 1. Extract. */
@@ -460,7 +415,7 @@
       log("→ POST /api/extract");
       var exRes = await fetch(ORIGIN + "/api/extract", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-KRYPT-Api-Key": key },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: url })
       });
       var exElapsed = ((performance.now() - t0) / 1000).toFixed(1);
@@ -485,7 +440,7 @@
       log("→ POST /api/jobs");
       var jobRes = await fetch(ORIGIN + "/api/jobs", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "X-KRYPT-Api-Key": key },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: url, formatId: "best", title: "" })
       });
       var jobElapsed = ((performance.now() - t0) / 1000).toFixed(1);
@@ -505,7 +460,7 @@
       while (true) {
         if (Date.now() > deadline) { log("✕ Timed out after 10 minutes."); fail(); return; }
         await sleep(1000);
-        var stRes = await fetch(ORIGIN + "/api/jobs/" + jobId, { headers: { "X-KRYPT-Api-Key": key } });
+        var stRes = await fetch(ORIGIN + "/api/jobs/" + jobId);
         var stBody = null;
         try { stBody = await stRes.json(); } catch (e) {}
         if (!stRes.ok) {
