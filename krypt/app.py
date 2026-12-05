@@ -435,14 +435,12 @@ _DOCS_INDEX = _DOCS_DIR / "index.html"
 
 @app.get("/")
 def docs_index():
-    """API documentation + testing interface (static/index.html).
+    """Lux Media API landing page (static/index.html).
 
-    Single self-contained file (inline CSS + JS, no external
-    assets): live status, auth, every endpoint with real
-    request/response examples, an interactive tester, copyable
-    code examples, the error reference and the usage limits.
-    The root previously returned 404; it now serves the docs UI.
-    No API behaviour changes."""
+    Minimal single-page interface (inline CSS + JS, no external
+    assets): the base endpoint, short how-to-use steps, and an
+    interactive tester that calls the real API. The root serves
+    the landing page, not JSON. No API behaviour changes."""
     return FileResponse(_DOCS_INDEX, media_type="text/html")
 
 
