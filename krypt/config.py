@@ -6,10 +6,13 @@ environment, with the documented defaults. Nothing is hardcoded
 elsewhere in the app except these defaults — see .env.example
 and README.md.
 
-Defaults are production-safe: no cross-origin access unless
-CORS_ORIGINS names it, and the disk guard assumes a real host
-disk (the sandbox's /tmp is only 512 MB, so local verification
-runs with KRYPT_MIN_FREE_MB lowered — see README.md).
+The API is public: no API key, no login, no registration —
+anyone may call it directly. CORS defaults to allowing all
+origins (CORS_ORIGINS can narrow it). Abuse is bounded by the
+rate limits, size/timeout limits and concurrency caps, not by
+credentials. The disk guard assumes a real host disk (the
+sandbox's /tmp is only 512 MB, so local verification runs with
+KRYPT_MIN_FREE_MB lowered — see README.md).
 """
 
 from __future__ import annotations
@@ -40,13 +43,17 @@ def _str(name: str, default: str) -> str:
 KRYPT_ENV: str = _str("KRYPT_ENV", "production").lower()
 
 # Comma-separated exact origins allowed to call the API
-# cross-origin, e.g. "https://krypt-media-downloader.vercel.app"
-# (the website's origin, once it is connected in task 2).
-# Empty = same-origin only (no cross-origin access at all).
-CORS_ORIGINS: list[str] = [
-    o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",")
-    if o.strip()
-]
+# cross-origin, e.g. "https://example.com, https://other.example".
+# Unset or empty = allow ALL origins ("*"): the API is public,
+# so any website may call it directly from a browser. Set this
+# to narrow access to specific origins.
+_raw_cors = os.environ.get("CORS_ORIGINS", "").strip()
+if _raw_cors:
+    CORS_ORIGINS: list[str] = [
+        o.strip() for o in _raw_cors.split(",") if o.strip()
+    ]
+else:
+    CORS_ORIGINS: list[str] = ["*"]
 
 # Download size cap (megabytes). Enforced with yt-dlp's
 # max_filesize (aborts early) and a post-download size check.
@@ -74,59 +81,10 @@ KRYPT_RATE_LIMIT_JOB_STATUS_PER_MIN: int = _int(
 # unbounded concurrent extraction would exhaust threads/CPU).
 KRYPT_MAX_CONCURRENT_EXTRACTS: int = _int("KRYPT_MAX_CONCURRENT_EXTRACTS", 4)
 
-# API-key authentication — REQUIRED, fail-closed.
-# KRYPT_API_KEY is the shared secret the website's Vercel proxy
-# sends as the X-KRYPT-Api-Key header on every protected request
-# (the website connects through that proxy in task 2; the browser
-# never sees the key). Minimum 32 characters. The app refuses to
-# start without it — require_api_key() is called at import time by
-# krypt/app.py, so uvicorn exits before serving anything when
-# the key is missing or too short. No open/dev bypass: local
-# development sets a dev key in .env (generate one with the
-# command below; never reuse a test or example value).
-#   python -c "import secrets; print(secrets.token_urlsafe(32))"
-KRYPT_API_KEY: str = os.environ.get("KRYPT_API_KEY", "").strip()
-MIN_API_KEY_LENGTH: int = 32
-
-
-def require_api_key() -> str:
-    """Fail-closed startup check. Raises RuntimeError unless a
-    key of at least MIN_API_KEY_LENGTH characters is configured.
-    Called once at app import; never logs the key."""
-    key = KRYPT_API_KEY
-    if not key:
-        raise RuntimeError(
-            "KRYPT_API_KEY is not set. Generate one with: "
-            'python -c "import secrets; print(secrets.token_urlsafe(32))" '
-            "and set it in the backend environment (and in Vercel, "
-            "for the website's proxy). The backend refuses to start "
-            "without it."
-        )
-    if len(key) < MIN_API_KEY_LENGTH:
-        raise RuntimeError(
-            f"KRYPT_API_KEY is too short ({len(key)} characters; "
-            f"minimum {MIN_API_KEY_LENGTH}). Generate a fresh one with: "
-            'python -c "import secrets; print(secrets.token_urlsafe(32))"'
-        )
-    return key
-
-
-# KRYPT_TRUSTED_PROXIES was removed 5 Dec 2026: X-Forwarded-For
-# trust is now governed by API-key authentication instead (see
-# krypt/app.py _client_ip) — a valid key is the only thing that
-# makes the backend trust the header, because the key
-# authenticates the proxy that set it. A stale setting in an
-# old .env is ignored; this warning says so rather than failing
-# silently.
-if os.environ.get("KRYPT_TRUSTED_PROXIES", "").strip():
-    import sys
-
-    print(
-        "krypt.config: KRYPT_TRUSTED_PROXIES is no longer used "
-        "(removed 5 Dec 2026 — X-Forwarded-For trust is now "
-        "governed by API-key authentication). The setting is ignored.",
-        file=sys.stderr,
-    )
+# No API key, no authentication: the API is public by design
+# (see the module docstring). There is deliberately no
+# KRYPT_API_KEY setting — if one is present in the environment
+# (e.g. left over in the Render dashboard) it is ignored.
 
 # Render self-ping — keeps a free-tier Render service awake.
 # Render's free tier spins a web service down after ~15 minutes

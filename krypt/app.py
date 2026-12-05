@@ -1,18 +1,21 @@
 """KRYPT MEDIA DOWNLOADER API — standalone FastAPI service.
 
+Public API: no API key, no login, no registration — anyone may
+call it directly. Copy the base URL (e.g.
+https://krypt-media-api.onrender.com) and send requests from
+any website; CORS allows all origins by default (see
+krypt/config.py CORS_ORIGINS to narrow it).
+
 Deployed on Render (see README.md and render.yaml): the native
 Python environment runs `uvicorn krypt.app:app --host 0.0.0.0
---port $PORT`, with /ping as the health-check path. The website
-connects to this API through its Vercel proxy (task 2), which
-injects the API key server-side — the browser never calls this
-service directly.
+--port $PORT`, with /ping as the health-check path.
 
-  GET  /ping                  — minimal liveness probe (open, no
-                                 auth); Render's health check and
-                                 the self-ping task hit this
-  GET  /                        — API documentation + testing
-                                 interface (static/index.html); the
-                                 root serves the docs UI, not JSON
+  GET  /ping                  — minimal liveness probe; Render's
+                                 health check and the self-ping
+                                 task hit this
+  GET  /                        — Lux Media API landing page
+                                 (static/index.html); the root
+                                 serves the landing page, not JSON
   GET  /api/health            — engine status, uptime, disk, jobs
   GET  /api/health/live       — 200 while the process responds
   GET  /api/health/ready      — 200 only when the worker can serve
@@ -28,18 +31,11 @@ service directly.
   GET  /api/jobs/{id}/download — streams the finished job's file once
 
 All limits come from krypt/config.py (environment variables).
-Cross-origin access is governed by CORS_ORIGINS — same-origin
-only by default. Every non-health endpoint requires a valid
-API key (header X-KRYPT-Api-Key, constant-time compared with
-KRYPT_API_KEY); the key is held server-side only — by the
-website's Vercel proxy, which injects it, and by this backend —
-and the browser never sees it. The app refuses to start without
-a key (fail-closed). Health and /ping stay open (metadata only).
-CORS is a browser convenience only, NOT a security boundary —
-it cannot stop direct calls (curl, scripts, other servers).
-Abuse is bounded by the API key, the rate limits,
-request-size limits, size/timeout limits and the
-concurrent-download cap (see README.md "Security").
+Abuse is bounded by the rate limits, request-size limits,
+size/timeout limits and the concurrent-download cap — not by
+credentials (see README.md "Security"). CORS is a browser
+convenience only, NOT a security boundary — it cannot stop
+direct calls (curl, scripts, other servers).
 
 Render free tier: the service spins down after ~15 minutes
 without inbound traffic. A background self-ping task (see
@@ -50,10 +46,8 @@ RENDER_EXTERNAL_URL is set, so the service stays warm.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import logging
 import re
-import secrets
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -76,10 +70,6 @@ from .downloader import MAX_BYTES, cleanup_file, download_media
 # under pytest), so this is safe in tests.
 logging.basicConfig(level=logging.INFO)
 
-# Fail-closed startup: refuse to serve anything unless a
-# long-enough API key is configured (raises RuntimeError at
-# import, so uvicorn exits before binding). No open/dev bypass.
-config.require_api_key()
 from .extractor import (
     ExtractionError,
     extract_info,
@@ -177,9 +167,11 @@ class _BodySizeLimitMiddleware:
 app.add_middleware(_BodySizeLimitMiddleware)
 
 # ---------------------------------------------------------------------------
-# CORS — allowlist from env. Same-origin only by default; in
-# development the local origins are also allowed. CORS is a
-# browser convenience, NOT authentication: it cannot stop direct
+# CORS — public by default: CORS_ORIGINS is ["*"] when unset, so
+# any website may call the API directly from a browser. Set
+# CORS_ORIGINS to narrow it to specific origins. In development
+# the local origins are also allowed. CORS is a browser
+# convenience, NOT a security boundary: it cannot stop direct
 # API calls. See README.md "Security".
 # ---------------------------------------------------------------------------
 _cors_origins = list(config.CORS_ORIGINS)
@@ -247,59 +239,15 @@ def _prune_rate_buckets() -> None:
 
 
 # ---------------------------------------------------------------------------
-# API-key authentication. Every non-health endpoint requires a
-# valid key in the X-KRYPT-Api-Key header, compared in constant
-# time against KRYPT_API_KEY. Missing or wrong -> 401 with a
-# generic error (never a hint about which part failed, never
-# the key). The key is held server-side only — the website's
-# Vercel proxy injects it; the browser never sees it. Rate limiting runs
-# BEFORE this check in the handlers, so unauthenticated
-# requests still consume rate-limit budget (brute force is
-# bounded); _client_ip below keys those buckets on the peer IP
-# unless the request carries a valid key.
+# Client IP for rate limiting. Always the direct peer IP — the
+# X-Forwarded-For header is never trusted, because there is no
+# credential to authenticate a proxy now: trusting it would let
+# anyone spoof a fresh IP per request and bypass the rate limits.
 # ---------------------------------------------------------------------------
-API_KEY_HEADER = "X-KRYPT-Api-Key"
-
-
-def _valid_api_key(request: Request) -> bool:
-    """True only when the request carries the configured key.
-    Constant-time compare; the key is never logged or returned."""
-    provided = request.headers.get(API_KEY_HEADER)
-    if not provided:
-        return False
-    return secrets.compare_digest(provided, config.KRYPT_API_KEY)
-
-
-def _require_api_key(request: Request) -> None:
-    if not _valid_api_key(request):
-        raise HTTPException(
-            status_code=401,
-            detail={"code": "UNAUTHORIZED",
-                    "message": "A valid API key is required."},
-        )
-
-
 def _client_ip(request: Request) -> str:
-    """The client IP for rate limiting. X-Forwarded-For is trusted
-    ONLY when the request carries a valid API key — the key
-    authenticates the proxy, so the client IP it forwarded is
-    trustworthy. Without a valid key the header is ignored
-    entirely and the direct peer IP is used, so spoofing a fresh
-    X-Forwarded-For per request cannot buy a fresh bucket.
-    (KRYPT_TRUSTED_PROXIES was removed 5 Dec 2026; the key
-    replaces it — a proxy's egress IPs, e.g. Vercel's, are
-    dynamic and cannot be allowlisted reliably.)"""
-    peer = request.client.host if request.client else "unknown"
-    if not _valid_api_key(request):
-        return peer
-    forwarded = request.headers.get("x-forwarded-for")
-    if not forwarded:
-        return peer
-    first = forwarded.split(",")[0].strip()
-    try:
-        return str(ipaddress.ip_address(first))
-    except ValueError:
-        return peer
+    """The client IP for rate limiting: the direct peer IP only.
+    X-Forwarded-For is ignored entirely."""
+    return request.client.host if request.client else "unknown"
 
 
 def _check_rate(request: Request, key: str, limit: int) -> None:
@@ -446,10 +394,10 @@ def docs_index():
 
 @app.get("/ping")
 def ping() -> dict:
-    """Minimal liveness probe. Open, no auth, no yt-dlp/disk
-    checks — it must answer in milliseconds. Render's health
-    check (healthCheckPath: /ping) and the self-ping task hit
-    this endpoint."""
+    """Minimal liveness probe. No yt-dlp/disk checks — it must
+    answer in milliseconds. Render's health check
+    (healthCheckPath: /ping) and the self-ping task hit this
+    endpoint."""
     return {"status": "ok"}
 
 
@@ -469,9 +417,6 @@ def health() -> dict:
         "jobs": jobs.job_counts(),
         "platforms": len(PLATFORMS),
         "env": config.KRYPT_ENV,
-        # Metadata only: whether API-key auth is on (it always is —
-        # the app refuses to start without a key). Never the key.
-        "authEnabled": True,
     }
 
 
@@ -505,7 +450,6 @@ def health_ready():
 
 @app.get("/api/platforms")
 def platforms(request: Request) -> dict:
-    _require_api_key(request)
     return {"platforms": public_platforms()}
 
 
@@ -516,7 +460,6 @@ def platforms(request: Request) -> dict:
 @app.post("/api/extract")
 async def extract(payload: ExtractRequest, request: Request):
     _check_rate(request, "extract", config.KRYPT_RATE_LIMIT_EXTRACT_PER_MIN)
-    _require_api_key(request)
     _, err = _validate_url(payload.url)
     if err is not None:
         return err
@@ -558,7 +501,6 @@ async def download(
     title: str = Query(""),
 ):
     _check_rate(request, "download", config.KRYPT_RATE_LIMIT_DOWNLOAD_PER_MIN)
-    _require_api_key(request)
     _, err = _validate_url(url)
     if err is not None:
         return err
@@ -679,7 +621,6 @@ async def _run_job(job_id: str, url: str, format_id: str, title: str) -> None:
 @app.post("/api/jobs", status_code=202)
 async def create_job(payload: JobRequest, request: Request):
     _check_rate(request, "download", config.KRYPT_RATE_LIMIT_DOWNLOAD_PER_MIN)
-    _require_api_key(request)
     _, err = _validate_url(payload.url)
     if err is not None:
         return err
@@ -706,7 +647,6 @@ def get_job_status(job_id: str, request: Request):
     # for the frontend's 1/s poll plus extra tabs.
     _check_rate(request, "job_status",
                 config.KRYPT_RATE_LIMIT_JOB_STATUS_PER_MIN)
-    _require_api_key(request)
     job = jobs.get_job(job_id)
     if job is None:
         return _error(404, "JOB_NOT_FOUND",
@@ -717,7 +657,6 @@ def get_job_status(job_id: str, request: Request):
 @app.get("/api/jobs/{job_id}/download")
 async def download_job(background: BackgroundTasks, job_id: str,
                        request: Request):
-    _require_api_key(request)
     job = jobs.get_job(job_id)
     if job is None:
         return _error(404, "JOB_NOT_FOUND",
