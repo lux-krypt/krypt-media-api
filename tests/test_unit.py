@@ -11,7 +11,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 ROOT = Path(__file__).resolve().parent.parent
 
-from conftest import AUTH_HEADERS  # noqa: E402  (test API key)
 from krypt.downloader import FALLBACK_FORMATS, build_format_chain  # noqa: E402
 from krypt.extractor import _image_formats, _video_formats, normalise  # noqa: E402
 from krypt.platforms import PLATFORMS, detect_platform, public_platforms  # noqa: E402
@@ -247,7 +246,7 @@ def test_config_defaults():
     assert config.KRYPT_TEMP_TTL_SECONDS == 900
     assert config.KRYPT_JOB_TTL_SECONDS == 1800
     assert config.KRYPT_MIN_FREE_MB == 1024
-    assert config.CORS_ORIGINS == []
+    assert config.CORS_ORIGINS == ["*"]
     assert config.KRYPT_ENV == "production"
 
 
@@ -502,7 +501,7 @@ def test_health_endpoints(monkeypatch):
     assert d["activeDownloads"] == 0
     assert d["jobs"]["total"] == 0
     assert d["platforms"] == 10
-    assert d["authEnabled"] is True
+    assert "authEnabled" not in d
 
     assert client.get("/api/health/live").json() == {"live": True}
 
@@ -524,19 +523,18 @@ def test_health_ready_503_when_disk_low(monkeypatch):
     assert "diskSpace" in r.json()["reason"]
 
 
-def test_cors_default_same_origin_only():
-    """No CORS_ORIGINS configured: a cross-origin request gets no
-    Access-Control-Allow-Origin header."""
+def test_cors_default_allows_any_origin():
+    """No CORS_ORIGINS configured: the public default is
+    Access-Control-Allow-Origin: * for any origin."""
     from fastapi.testclient import TestClient
 
     from krypt.app import app
 
     client = TestClient(app)
     r = client.get("/api/platforms",
-                   headers={**AUTH_HEADERS,
-                            "Origin": "https://not-allowed.example"})
+                   headers={"Origin": "https://example.com"})
     assert r.status_code == 200
-    assert "access-control-allow-origin" not in r.headers
+    assert r.headers.get("access-control-allow-origin") == "*"
 
 
 def test_cors_allowlisted_origin(monkeypatch):
@@ -558,13 +556,11 @@ def test_cors_allowlisted_origin(monkeypatch):
 
         client = TestClient(krypt.app.app)
         ok = client.get("/api/platforms",
-                        headers={**AUTH_HEADERS,
-                                 "Origin": "https://allowed.example"})
+                        headers={"Origin": "https://allowed.example"})
         assert ok.headers.get("access-control-allow-origin") == \
             "https://allowed.example"
         no = client.get("/api/platforms",
-                        headers={**AUTH_HEADERS,
-                                 "Origin": "https://evil.example"})
+                        headers={"Origin": "https://evil.example"})
         assert "access-control-allow-origin" not in no.headers
     finally:
         os.environ.pop("CORS_ORIGINS", None)
@@ -601,7 +597,7 @@ def test_download_rejects_bad_format_id_before_any_work():
     r = client.get("/api/download", params={
         "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
         "formatId": "bad id!",
-    }, headers=AUTH_HEADERS)
+    })
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "INVALID_FORMAT"
 
@@ -616,7 +612,7 @@ def test_title_too_long_rejected():
         "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
         "formatId": "best",
         "title": "x" * 200,
-    }, headers=AUTH_HEADERS)
+    })
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "TITLE_TOO_LONG"
 
@@ -629,7 +625,7 @@ def test_url_too_long_rejected():
     client = TestClient(app)
     r = client.post("/api/extract", json={
         "url": "https://www.youtube.com/watch?v=" + "x" * 3000,
-    }, headers=AUTH_HEADERS)
+    })
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "URL_TOO_LONG"
 
@@ -647,14 +643,12 @@ def test_body_too_large_rejected_413():
     assert r.json()["error"]["code"] == "BODY_TOO_LARGE"
 
 
-def _fake_request(peer: str, xff: str | None = None, key: str | None = None):
+def _fake_request(peer: str, xff: str | None = None):
     from starlette.requests import Request
 
     headers = []
     if xff is not None:
         headers.append((b"x-forwarded-for", xff.encode()))
-    if key is not None:
-        headers.append((b"x-krypt-api-key", key.encode()))
     scope = {
         "type": "http", "http_version": "1.1", "method": "GET",
         "scheme": "http", "path": "/api/extract", "query_string": b"",
@@ -664,39 +658,30 @@ def _fake_request(peer: str, xff: str | None = None, key: str | None = None):
     return Request(scope)
 
 
-def test_client_ip_trusts_xff_only_with_valid_key():
-    """X-Forwarded-For is trusted only on requests carrying a
-    valid API key — the key authenticates the proxy, so the
-    client IP it forwarded is trustworthy. Without a valid key
-    the header is ignored entirely (KRYPT_TRUSTED_PROXIES was
-    removed 5 Dec 2026; the key replaces it)."""
-    from conftest import TEST_API_KEY
-
+def test_client_ip_always_uses_peer_ip():
+    """X-Forwarded-For is never trusted — the limiter always
+    uses the direct peer IP, whatever the header says (there is
+    no credential to authenticate a proxy now)."""
     from krypt.app import _client_ip
 
-    # No key: XFF ignored, whatever the peer.
+    # XFF present: ignored.
     assert _client_ip(_fake_request("198.51.100.7", "1.2.3.4")) == \
         "198.51.100.7"
-    # Wrong key: XFF ignored too.
-    assert _client_ip(_fake_request("198.51.100.7", "1.2.3.4",
-                                    key="wrong-key")) == "198.51.100.7"
-    # Valid key: leftmost XFF entry is used.
-    assert _client_ip(_fake_request("203.0.113.9", "1.2.3.4, 10.0.0.1",
-                                    key=TEST_API_KEY)) == "1.2.3.4"
-    # Valid key + garbage XFF: falls back to the peer.
-    assert _client_ip(_fake_request("198.51.100.7", "not-an-ip",
-                                    key=TEST_API_KEY)) == "198.51.100.7"
-    # Valid key, no XFF: peer.
-    assert _client_ip(_fake_request("198.51.100.7",
-                                    key=TEST_API_KEY)) == "198.51.100.7"
+    # Garbage XFF: ignored, peer used.
+    assert _client_ip(_fake_request("198.51.100.7", "not-an-ip")) == \
+        "198.51.100.7"
+    # No XFF: peer.
+    assert _client_ip(_fake_request("198.51.100.7")) == "198.51.100.7"
+    # Multi-value XFF: ignored, peer used.
+    assert _client_ip(_fake_request("203.0.113.9",
+                                    "1.2.3.4, 10.0.0.1")) == "203.0.113.9"
 
 
 def test_rate_limit_ignores_spoofed_xff():
     """Spoofing a fresh X-Forwarded-For per request must NOT buy
-    a fresh rate-limit bucket when the request carries no valid
-    key. Rate limiting runs before auth, so the first 20
-    unauthenticated requests fail auth (401) and the 21st is
-    rate-limited (429)."""
+    a fresh rate-limit bucket. The first 20 requests pass the
+    rate check and fail validation (400, unsupported URL); the
+    21st is rate-limited (429)."""
     from fastapi.testclient import TestClient
 
     import krypt.app
@@ -710,7 +695,7 @@ def test_rate_limit_ignores_spoofed_xff():
             "/api/extract", json={"url": "https://example.com/x"},
             headers={"X-Forwarded-For": f"10.0.0.{i}"})
         statuses.append(r.status_code)
-    assert statuses[:20] == [401] * 20, statuses
+    assert statuses[:20] == [400] * 20, statuses
     assert statuses[20] == 429, "21st request must be rate-limited"
     assert client.post(
         "/api/extract", json={"url": "https://example.com/x"},
@@ -729,10 +714,10 @@ def test_job_status_rate_limited(monkeypatch):
 
     krypt.app._rate.clear()  # buckets persist across test files
     client = TestClient(app)
-    # Rate limiting runs before auth: the first 3 unauthenticated
-    # polls fail auth (401), the 4th is rate-limited (429).
+    # The first 3 polls get 404 (no such job); the 4th is
+    # rate-limited (429).
     for _ in range(3):
-        assert client.get("/api/jobs/doesnotexist").status_code == 401
+        assert client.get("/api/jobs/doesnotexist").status_code == 404
     r = client.get("/api/jobs/doesnotexist")
     assert r.status_code == 429
 

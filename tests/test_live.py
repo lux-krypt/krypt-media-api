@@ -24,7 +24,6 @@ os.environ.setdefault("KRYPT_MIN_FREE_MB", "100")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from conftest import AUTH_HEADERS  # noqa: E402  (test API key)
 
 RUN_LIVE = os.environ.get("RUN_LIVE_TESTS") == "1"
 
@@ -140,7 +139,7 @@ def test_live_download_quality_144p():
 
     url = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
     with TestClient(app) as client:
-        ex = client.post("/api/extract", json={"url": url}, headers=AUTH_HEADERS)
+        ex = client.post("/api/extract", json={"url": url})
         assert ex.status_code == 200, ex.text
         formats = ex.json()["items"][0]["formats"]
         q144 = next((f for f in formats if f["label"] == "144p"), None)
@@ -148,7 +147,7 @@ def test_live_download_quality_144p():
         before = set(Path(tempfile.gettempdir()).glob("krypt-dl-*"))
         r = client.get("/api/download", params={
             "url": url, "formatId": q144["id"], "title": "Me at the zoo",
-        }, headers=AUTH_HEADERS)
+        })
         assert r.status_code == 200, r.text
         assert len(r.content) > 10_000, len(r.content)
         assert r.content[4:8] == b"ftyp", "not an MP4 (missing ftyp box)"
@@ -174,7 +173,7 @@ def test_live_failed_download_cleans_temp():
             "url": "https://www.youtube.com/watch?v=xxxxxxxxxxx",
             "formatId": "best",
             "title": "does not exist",
-        }, headers=AUTH_HEADERS)
+        })
         assert r.status_code == 502, r.text
         print(f"\n[failed download] honest error: "
               f"{r.json()['error']['message']}")
@@ -188,8 +187,8 @@ def test_live_unsupported_url():
     from krypt.app import app
 
     client = TestClient(app)
-    r = client.post("/api/extract", json={"url": "https://example.com/video/1"},
-                    headers=AUTH_HEADERS)
+    r = client.post("/api/extract",
+                    json={"url": "https://example.com/video/1"})
     assert r.status_code == 400
     assert r.json()["error"]["code"] == "UNSUPPORTED_PLATFORM"
 
@@ -210,7 +209,7 @@ def test_live_job_flow_end_to_end():
             "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
             "formatId": "best",
             "title": "Me at the zoo",
-        }, headers=AUTH_HEADERS)
+        })
         assert r.status_code == 202, r.text
         job_id = r.json()["jobId"]
         assert r.json()["status"] == "queued"
@@ -219,7 +218,7 @@ def test_live_job_flow_end_to_end():
         status = None
         last = None
         while time.time() < deadline:
-            s = client.get(f"/api/jobs/{job_id}", headers=AUTH_HEADERS)
+            s = client.get(f"/api/jobs/{job_id}")
             assert s.status_code == 200, s.text
             last = s.json()
             status = last["status"]
@@ -229,7 +228,7 @@ def test_live_job_flow_end_to_end():
             time.sleep(5)
         assert status == "done", f"job ended {status}: {last}"
 
-        d = client.get(f"/api/jobs/{job_id}/download", headers=AUTH_HEADERS)
+        d = client.get(f"/api/jobs/{job_id}/download")
         assert d.status_code == 200, d.text
         assert len(d.content) > 10_000, len(d.content)
         assert d.content[4:8] == b"ftyp", "not an MP4 (missing ftyp box)"
@@ -237,7 +236,7 @@ def test_live_job_flow_end_to_end():
 
         # After serving, the file is deleted and the job is gone.
         for _ in range(10):
-            gone = client.get(f"/api/jobs/{job_id}", headers=AUTH_HEADERS)
+            gone = client.get(f"/api/jobs/{job_id}")
             if gone.status_code == 404:
                 break
             time.sleep(1)
@@ -256,7 +255,7 @@ def test_live_legacy_download_endpoint():
             "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
             "formatId": "audio",
             "title": "Me at the zoo",
-        }, headers=AUTH_HEADERS)
+        })
         assert r.status_code == 200, r.text
         assert len(r.content) > 10_000, len(r.content)
         assert r.content[:3] == b"ID3" or r.content[0:2] == b"\xff\xfb", \

@@ -41,14 +41,15 @@ def test_ping_open_no_auth():
     assert r.json() == {"status": "ok"}
 
 
-def test_ping_open_with_wrong_key():
-    """Open means open: even a wrong key header does not matter."""
+def test_ping_ignores_stale_key_header():
+    """A leftover X-KRYPT-Api-Key header changes nothing — /ping
+    answers 200 either way."""
     from fastapi.testclient import TestClient
 
-    from conftest import WRONG_KEY_HEADERS
     from krypt.app import app
 
-    r = TestClient(app).get("/ping", headers=WRONG_KEY_HEADERS)
+    r = TestClient(app).get("/ping",
+                            headers={"X-KRYPT-Api-Key": "anything-at-all"})
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
 
