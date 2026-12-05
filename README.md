@@ -40,17 +40,15 @@ with honest codes (`UNSUPPORTED_PLATFORM`, `INVALID_URL`,
 `DOWNLOAD_TIMEOUT`, `JOB_NOT_FOUND`, `BODY_TOO_LARGE`, …).
 Failures never return fabricated results.
 
-## API documentation UI
+## API landing page
 
 Open the API root in a browser — `https://krypt-media-api.onrender.com/`
-— for the built-in documentation and testing interface: live API
-status, authentication instructions, every endpoint with parameters
-and real request/response examples, an interactive tester (paste your
-API key; it is stored on the device only if you tick "Remember on
-this device"), copyable curl / Python / JavaScript examples, the full
-error reference, and the usage limits. The page is a single
-self-contained file (`static/index.html`, no external assets) served
-by `GET /`.
+— for the minimal Lux Media API landing page: the base endpoint with a
+copy button, short how-to-use steps with one curl example, and an
+interactive tester (paste a video URL and your API key; it extracts,
+creates a job, polls until done, and gives you the download URL). The
+page is a single self-contained file (`static/index.html`, no external
+assets) served by `GET /`.
 
 ## Quick start (local)
 
