@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import mimetypes
 import os
 import re
 import tempfile
@@ -81,6 +80,65 @@ def sanitize_filename(name: str, ext: str) -> str:
     if not base.lower().endswith("." + ext):
         base = f"{base}.{ext}"
     return base
+
+
+# Explicit MIME map for the extensions this API serves. Used
+# by every endpoint that streams a file (legacy download, job
+# download, media proxy) and by the downloaders that report a
+# mime type. mimetypes.guess_type is NOT used: it returns None
+# for .m4a on this platform, so audio came back as
+# application/octet-stream. Unknown extensions fall back to
+# application/octet-stream.
+_MIME_FOR_EXT = {
+    "mp4": "video/mp4",
+    "m4a": "audio/mp4",
+    "mp3": "audio/mpeg",
+    "webm": "video/webm",
+    "mkv": "video/x-matroska",
+    "mov": "video/quicktime",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "png": "image/png",
+    "gif": "image/gif",
+    "webp": "image/webp",
+}
+
+
+def mime_for_ext(ext: str) -> str:
+    """MIME type for a file extension (no leading dot)."""
+    return _MIME_FOR_EXT.get((ext or "").lstrip(".").lower(),
+                             "application/octet-stream")
+
+
+def _native_actual_format(format_id: str, ext: str,
+                          size: int) -> dict:
+    """Best-effort actual-format record for a native yt-dlp
+    download. yt-dlp does not report which format in the chain
+    produced the file, so the quality is NOT invented: the
+    record carries the requested format id, the known label
+    for the special ids, the file's extension and size, and
+    quality None. Callers compare the requested id to this
+    record's id to detect a substitution (for native they
+    always match, so no quality note is produced)."""
+    if format_id == "best":
+        label, kind = "Best quality", "video"
+    elif format_id == "audio":
+        label, kind = "Audio only (MP3)", "audio"
+    else:
+        label, kind = format_id, "video"
+    if ext.lower() in ("mp3", "m4a", "opus", "ogg", "wav", "aac"):
+        kind = "audio"
+    return {
+        "id": format_id,
+        "label": label,
+        "ext": ext.lower(),
+        "type": kind,
+        "quality": None,
+        "width": None,
+        "height": None,
+        "filesize": size,
+        "filesizeLabel": None,
+    }
 
 
 def build_format_chain(format_id: str) -> list[tuple[str, list[str]]]:
@@ -243,11 +301,15 @@ async def _download_native(
     format_id: str,
     title_hint: str = "",
     on_progress=None,
-) -> tuple[Path, str, str, int]:
+) -> tuple[Path, str, str, int, dict]:
     """The native yt-dlp download (the bot's `download_video()`
     shape, as an async subprocess). See download_media() for the
     full contract — this is the native attempt only; the
-    OmegaTech fallback lives in download_media()."""
+    OmegaTech fallback lives in download_media(). Returns
+    (path, filename, mime_type, size_bytes, actual_format),
+    where actual_format is the best-effort record from
+    _native_actual_format (requested id + known label; the
+    quality is not invented)."""
     from .platforms import detect_platform, rewrite_url
 
     # Defence in depth: the API layer validates the URL against
@@ -324,8 +386,9 @@ async def _download_native(
         title = title_hint or path.stem or "krypt-media"
         ext = path.suffix.lstrip(".") or "mp4"
         filename = sanitize_filename(title, ext)
-        mime, _ = mimetypes.guess_type(filename)
-        return path, filename, mime or "application/octet-stream", size
+        mime = mime_for_ext(ext)
+        return (path, filename, mime, size,
+                _native_actual_format(format_id, ext, size))
     except BaseException:
         # Any failure — chain exhausted, too large, empty, or an
         # unexpected error (including an interrupted request) —
@@ -340,19 +403,21 @@ async def _download_via_omegatech(
     format_id: str,
     title_hint: str = "",
     on_progress=None,
-) -> tuple[Path, str, str, int]:
+) -> tuple[Path, str, str, int, dict | None]:
     """Download one format through the OmegaTech fallback
     provider (omegatech.download_format re-resolves the source
     URL for a fresh provider token, then streams the file).
     Same return contract as _download_native: (path, filename,
-    mime_type, size_bytes). The caller owns cleanup; on ANY
+    mime_type, size_bytes, actual_format), where actual_format
+    is the format that was ACTUALLY downloaded (from
+    download_format's return). The caller owns cleanup; on ANY
     exception the temp dir is removed here before re-raising."""
     tmpdir = Path(tempfile.mkdtemp(prefix="krypt-dl-"))
     register_temp_dir(tmpdir)
     try:
-        actual = await omegatech.download_format(
+        actual_path, actual_format = await omegatech.download_format(
             url, format_id, str(tmpdir / "media"))
-        path = Path(actual)
+        path = Path(actual_path)
         size = path.stat().st_size
         if size > MAX_BYTES:
             raise ExtractionError(
@@ -368,8 +433,8 @@ async def _download_via_omegatech(
         title = title_hint or path.stem or "krypt-media"
         ext = path.suffix.lstrip(".") or "mp4"
         filename = sanitize_filename(title, ext)
-        mime, _ = mimetypes.guess_type(filename)
-        return path, filename, mime or "application/octet-stream", size
+        mime = mime_for_ext(ext)
+        return path, filename, mime, size, actual_format
     except BaseException:
         _cleanup_dir(tmpdir)
         unregister_temp_dir(tmpdir)
@@ -381,7 +446,7 @@ async def download_media(
     format_id: str,
     title_hint: str = "",
     on_progress=None,
-) -> tuple[Path, str, str, int]:
+) -> tuple[Path, str, str, int, dict | None]:
     """Download one format to a temp file.
 
     Provider selection: native yt-dlp first, OmegaTech fallback
@@ -398,9 +463,15 @@ async def download_media(
     fallback downloads the exact requested OmegaTech format,
     falling back to the provider's best video only when that
     exact quality is gone on re-resolve (logged in
-    omegatech.download_format).
+    omegatech.download_format; the caller can detect it by
+    comparing the requested id to the returned actual format).
 
-    Returns (path, filename, mime_type, size_bytes). The caller
+    Returns (path, filename, mime_type, size_bytes,
+    actual_format), where actual_format is the format that was
+    ACTUALLY downloaded (public-safe dict: id, label, ext,
+    type, quality, filesize, ...). For native it is the
+    best-effort record from _native_actual_format (requested
+    id + known label; quality is not invented). The caller
     owns cleanup: delete the file (and its temp dir) after
     serving it. The temp dir is registered with the janitor as
     a backstop; on ANY exception the dir is removed here before
