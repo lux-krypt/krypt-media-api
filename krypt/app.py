@@ -34,14 +34,20 @@ Python environment runs `uvicorn krypt.app:app --host 0.0.0.0
   GET  /api/jobs/{id}         — job status + progress
   GET  /api/jobs/{id}/download — streams the finished job's file once
 
-Extraction providers: native yt-dlp first; when native fails,
-times out, or returns no usable formats, the OmegaTech
-resolver (krypt/omegatech.py) is tried as a fallback. The
-extract response carries "provider": "native" | "omegatech".
-OmegaTech media URLs are tokenized and expiring, so they are
-never returned to users — OmegaTech formats carry a
-/api/media/<token> downloadUrl instead, and downloads
-re-resolve for a fresh provider token each time.
+Extraction providers: per-platform order (see
+krypt/platforms.py PREFERRED_PROVIDER, chosen by measured
+live timings): OmegaTech first for YouTube, TikTok and X,
+native yt-dlp first for the rest. The other provider is always
+tried when the first fails, times out, or returns no usable
+formats. The extract response carries "provider": "native" |
+"omegatech". OmegaTech media URLs are tokenized and expiring,
+so they are never returned to users — OmegaTech formats carry
+a /api/media/<token> downloadUrl instead, and downloads
+re-resolve for a fresh provider token each time. A native
+extract also caches its formats' direct media URLs server-side
+for 5 minutes (see krypt/downloader.py store_native_urls), so
+a job for a native format can download without re-running
+yt-dlp; those URLs never appear in any API response.
 
 All limits come from krypt/config.py (environment variables).
 Abuse is bounded by the rate limits, request-size limits,
@@ -81,7 +87,9 @@ from .downloader import (
     cleanup_file,
     download_media,
     mime_for_ext,
+    prune_native_urls,
     sanitize_filename,
+    store_native_urls,
 )
 
 # Make the app's own INFO logs visible. Uvicorn's logging config
@@ -99,7 +107,12 @@ from .extractor import (
     ffmpeg_path,
     normalise,
 )
-from .platforms import PLATFORMS, detect_platform, public_platforms
+from .platforms import (
+    PLATFORMS,
+    detect_platform,
+    preferred_provider,
+    public_platforms,
+)
 from .selfping import start_self_ping
 from .tempstore import (
     purge_temp_dirs,
@@ -291,6 +304,10 @@ def _janitor() -> None:
             pass
         try:
             _prune_media_tokens()
+        except Exception:
+            pass
+        try:
+            prune_native_urls()
         except Exception:
             pass
 
@@ -597,6 +614,96 @@ def _omegatech_response(source_url: str, platform_id: str,
     }
 
 
+async def _extract_with_limit(url: str):
+    """Native extraction bounded by the extract semaphore (so a
+    burst of extractions cannot exhaust threads/CPU).
+    extract_info is async (yt-dlp CLI subprocess), so it is
+    awaited directly — no thread needed."""
+    async with _extract_semaphore:
+        return await extract_info(url)
+
+
+class _HardExtractError(Exception):
+    """A definitive extraction failure: the attempt produced a
+    result that must be returned as an error immediately instead
+    of trying the other provider (today: a native normalise
+    error other than NO_MEDIA_FOUND)."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+
+# OmegaTech resolve budgets (seconds) in the extract endpoint.
+# First provider: 20 s — the resolver normally answers in 1–3 s
+# (YouTube 1.25 s, TikTok 2.7 s, X 2.9 s measured live), so 20 s
+# is ample and a hung resolve falls back to native promptly.
+# Fallback provider: 70 s (unchanged) — after native already
+# spent its budget, the fallback gets a generous window.
+_OMEGATECH_FIRST_TIMEOUT_S = 20.0
+_OMEGATECH_FALLBACK_TIMEOUT_S = 70.0
+
+
+async def _extract_native(url: str, platform: dict,
+                          short_url: str) -> dict | None:
+    """One native yt-dlp attempt. Returns the normalised result
+    (with provider "native") on success, or None when the other
+    provider should be tried (failure, timeout, or no usable
+    formats). Raises _HardExtractError for a definitive failure.
+    On success the formats' direct media URLs are cached
+    server-side for the job flow (see
+    downloader.store_native_urls)."""
+    try:
+        info = await asyncio.wait_for(
+            _extract_with_limit(url),
+            timeout=config.KRYPT_EXTRACT_TIMEOUT_S,
+        )
+    except asyncio.TimeoutError:
+        logger.info("extract provider=native url=%s outcome=timeout",
+                    short_url)
+        return None
+    except ExtractionError as exc:
+        logger.info("extract provider=native url=%s outcome=failed "
+                    "code=%s", short_url, exc.code)
+        return None
+    try:
+        result = normalise(url, platform["id"], info)
+    except ExtractionError as exc:
+        if exc.code != "NO_MEDIA_FOUND":
+            raise _HardExtractError(502, exc.code, exc.message)
+        logger.info("extract provider=native url=%s outcome=no-media",
+                    short_url)
+        return None
+    result["provider"] = "native"
+    logger.info("extract provider=native url=%s outcome=ok "
+                "formats=%d", short_url,
+                sum(len(i["formats"]) for i in result["items"]))
+    store_native_urls(url, info)
+    return result
+
+
+async def _extract_omegatech(url: str, platform: dict, timeout: float,
+                             short_url: str) -> dict | None:
+    """One OmegaTech attempt. Returns the response dict on
+    success, or None when the other provider should be tried
+    (failure, timeout, or no usable formats)."""
+    try:
+        omega = await asyncio.wait_for(
+            omegatech.resolve(url), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning("extract provider=omegatech url=%s outcome=timeout",
+                       short_url)
+        return None
+    if omega and omega.get("formats"):
+        logger.info("extract provider=omegatech url=%s outcome=ok "
+                    "engine=%s formats=%d", short_url,
+                    omega.get("engine"), len(omega["formats"]))
+        return _omegatech_response(url, platform["id"], omega)
+    return None
+
+
 @app.post("/api/extract")
 async def extract(payload: ExtractRequest, request: Request):
     _check_rate(request, "extract", config.KRYPT_RATE_LIMIT_EXTRACT_PER_MIN)
@@ -607,57 +714,33 @@ async def extract(payload: ExtractRequest, request: Request):
     platform = detect_platform(url)
     short_url = url if len(url) <= 150 else url[:147] + "..."
 
-    async def _extract_with_limit(url: str):
-        # Semaphore + timeout bound the whole wait (queue + work),
-        # so a burst of extractions cannot exhaust threads or hang.
-        # extract_info is async (yt-dlp CLI subprocess), so it is
-        # awaited directly — no thread needed.
-        async with _extract_semaphore:
-            return await extract_info(url)
-
-    # Provider selection: native yt-dlp first. Only when native
-    # fails, times out, or returns no usable formats is the
-    # OmegaTech fallback tried — the working platforms keep
-    # their native path untouched.
-    info = None
+    # Provider order is per-platform (see
+    # platforms.PREFERRED_PROVIDER, chosen by measured live
+    # timings): the first provider is tried, then the other on
+    # failure/timeout/no usable formats. The response is
+    # returned as soon as the first provider succeeds with
+    # usable formats — the other provider is never run after
+    # that, and no background checks run after the response.
+    first = preferred_provider(platform["id"])
     try:
-        info = await asyncio.wait_for(
-            _extract_with_limit(url),
-            timeout=config.KRYPT_EXTRACT_TIMEOUT_S,
-        )
-    except asyncio.TimeoutError:
-        logger.info("extract provider=native url=%s outcome=timeout "
-                    "(falling back to omegatech)", short_url)
-    except ExtractionError as exc:
-        logger.info("extract provider=native url=%s outcome=failed "
-                    "code=%s (falling back to omegatech)",
-                    short_url, exc.code)
-    if info is not None:
-        try:
-            result = normalise(url, platform["id"], info)
-            result["provider"] = "native"
-            logger.info("extract provider=native url=%s outcome=ok "
-                        "formats=%d", short_url,
-                        sum(len(i["formats"]) for i in result["items"]))
-            return result
-        except ExtractionError as exc:
-            if exc.code != "NO_MEDIA_FOUND":
-                return _error(502, exc.code, exc.message)
-            logger.info("extract provider=native url=%s outcome=no-media "
-                        "(falling back to omegatech)", short_url)
-
-    try:
-        omega = await asyncio.wait_for(
-            omegatech.resolve(url), timeout=70.0)
-    except asyncio.TimeoutError:
-        omega = None
-        logger.warning("extract provider=omegatech url=%s outcome=timeout",
-                       short_url)
-    if omega and omega.get("formats"):
-        logger.info("extract provider=omegatech url=%s outcome=ok "
-                    "engine=%s formats=%d", short_url,
-                    omega.get("engine"), len(omega["formats"]))
-        return _omegatech_response(url, platform["id"], omega)
+        if first == "omegatech":
+            result = await _extract_omegatech(
+                url, platform, _OMEGATECH_FIRST_TIMEOUT_S, short_url)
+            if result is not None:
+                return result
+            result = await _extract_native(url, platform, short_url)
+            if result is not None:
+                return result
+        else:
+            result = await _extract_native(url, platform, short_url)
+            if result is not None:
+                return result
+            result = await _extract_omegatech(
+                url, platform, _OMEGATECH_FALLBACK_TIMEOUT_S, short_url)
+            if result is not None:
+                return result
+    except _HardExtractError as exc:
+        return _error(exc.status, exc.code, exc.message)
     # Both providers failed: one honest error, no provider
     # internals exposed.
     return _error(502, "EXTRACTION_FAILED",
