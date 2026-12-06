@@ -46,6 +46,14 @@ def create_job(url: str, format_id: str, title: str) -> dict:
         "title": title or "",
         "url": url,
         "formatId": format_id,
+        # Quality reporting (Fix 2): the format id the job was
+        # created with, the format that was ACTUALLY downloaded
+        # (public-safe dict, or None while not done), and a
+        # human-readable note when they differ. Set by the job
+        # worker when the download completes.
+        "requestedFormatId": format_id,
+        "downloadedFormat": None,
+        "qualityNote": None,
         "error": None,
         "errorCode": None,
         "downloadUrl": None,
@@ -163,14 +171,22 @@ def purge_expired_jobs(ttl_seconds: int) -> int:
 
 
 def public_job(job: dict) -> dict:
-    """The JSON view served by GET /api/jobs/{id} — no file paths."""
+    """The JSON view served by GET /api/jobs/{id} — no file paths.
+    Includes the requested format id and, once done, the format
+    that was actually downloaded (plus a quality note when the
+    two differ, so a substitution is never silent)."""
     out = {
         "jobId": job["jobId"],
         "status": job["status"],
         "progress": job.get("progress", 0),
         "title": job.get("title") or "",
         "error": job.get("error"),
+        "requestedFormatId": job.get("requestedFormatId")
+                              or job.get("formatId"),
+        "downloadedFormat": job.get("downloadedFormat"),
     }
+    if job.get("qualityNote"):
+        out["qualityNote"] = job["qualityNote"]
     if job["status"] == "working":
         out["stage"] = job.get("stage", "downloading")
     if job.get("downloadUrl"):
