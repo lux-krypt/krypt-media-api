@@ -133,6 +133,46 @@ PLATFORM_ORDER = [
     "pinterest", "reddit", "snapchat", "vimeo", "dailymotion",
 ]
 
+# Preferred (first) extraction provider per platform, by MEASURED
+# live-on-Render timings (6 Dec 2026, /api/extract end-to-end):
+#   YouTube:    native never succeeds on Render (25 s hang) vs
+#               OmegaTech 1.25 s resolve -> omegatech first.
+#   TikTok:     OmegaTech 2.7 s resolve vs native 11 s; download
+#               verified end-to-end (valid MP4, real title).
+#   X:          OmegaTech 2.9 s resolve vs native 10 s; download
+#               verified end-to-end (valid MP4, real title).
+#   Instagram:  native 9 s, real title + audio; OmegaTech 6.4 s
+#               but generic title and no audio -> native first.
+#   Facebook:   native 9 s vs OmegaTech 19.6 s -> native first.
+#   Pinterest:  native 10 s; OmegaTech universal returns an
+#               image for a video pin -> native first.
+#   Vimeo:      native works; OmegaTech fails on both resolvers.
+#   Reddit/Dailymotion: both fail; native fails fast with a
+#               clear error.
+#   Snapchat:   untested; native first (default).
+# This only changes the ORDER: the other provider is always
+# tried on failure/timeout/no usable formats, so the outcome
+# set is unchanged — a platform that only works on one provider
+# still works, it is just reached faster.
+PREFERRED_PROVIDER: dict[str, str] = {
+    "youtube": "omegatech",
+    "tiktok": "omegatech",
+    "x": "omegatech",
+    "instagram": "native",
+    "facebook": "native",
+    "pinterest": "native",
+    "vimeo": "native",
+    "reddit": "native",
+    "dailymotion": "native",
+    "snapchat": "native",
+}
+
+
+def preferred_provider(platform_id: str) -> str:
+    """The provider tried FIRST for a platform ("native" or
+    "omegatech"). Unknown platforms default to native."""
+    return PREFERRED_PROVIDER.get(platform_id, "native")
+
 
 # ---------------------------------------------------------------------------
 # Detection
