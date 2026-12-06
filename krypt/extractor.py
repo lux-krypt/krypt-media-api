@@ -342,16 +342,19 @@ async def extract_info(url: str) -> dict:
     so a hung client is abandoned quickly and the next client
     gets its chance:
 
-      1. "web,android,ios" (combined, 30 s) — the fast path:
+      1. "web,android,ios" (combined, 20 s) — the fast path:
          yt-dlp falls through the three clients internally and
          usually succeeds in ~4 s.
-      2. "android" (15 s) — the most reliable single client
+      2. "android" (10 s) — the most reliable single client
          locally (succeeded for both test videos in ~2 s).
-      3. "ios" (15 s)
-      4. "tv" (15 s)
-      5. "web_embedded" (15 s)
+      3. "ios" (10 s)
+      4. "tv" (10 s)
+      5. "web_embedded" (10 s)
+      6. "web_safari" (10 s)
+      7. "mweb" (10 s)
+      8. "tv_embedded" (10 s)
 
-    Worst case 30 + 15*4 = 90 s, exactly the
+    Worst case 20 + 10*7 = 90 s, exactly the
     KRYPT_EXTRACT_TIMEOUT_S budget; the deadline check stops
     the chain when the budget is spent. "web_music" is NOT in
     the chain: it never succeeded locally and was the slowest
@@ -389,8 +392,9 @@ async def extract_info(url: str) -> dict:
     # are ignored by other extractors, so they get one attempt).
     # Each entry is (player_clients, per-attempt timeout in s).
     attempts: list[tuple[str | None, float]] = (
-        [("web,android,ios", 30.0), ("android", 15.0), ("ios", 15.0),
-         ("tv", 15.0), ("web_embedded", 15.0)]
+        [("web,android,ios", 20.0), ("android", 10.0), ("ios", 10.0),
+         ("tv", 10.0), ("web_embedded", 10.0), ("web_safari", 10.0),
+         ("mweb", 10.0), ("tv_embedded", 10.0)]
         if platform["id"] == "youtube"
         else [(None, float(KRYPT_EXTRACT_TIMEOUT_S))]
     )
