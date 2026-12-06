@@ -31,14 +31,20 @@ import logging
 import os
 import re
 import tempfile
+import time
 from contextlib import suppress
 from pathlib import Path
+
+import httpx
 
 from . import config, omegatech
 from .extractor import (
     ExtractionError,
     _base_cli_args,
     _friendly_message,
+    _IMAGE_EXTS,
+    _is_image_format,
+    _is_video_format,
     _kill_proc,
     _yt_dlp_cmd,
     ffmpeg_path,
@@ -108,6 +114,243 @@ def mime_for_ext(ext: str) -> str:
     """MIME type for a file extension (no leading dot)."""
     return _MIME_FOR_EXT.get((ext or "").lstrip(".").lower(),
                              "application/octet-stream")
+
+
+# ---------------------------------------------------------------------------
+# Native direct-URL cache.
+#
+# A native extract already fetches the direct media URL for every
+# format (the raw yt-dlp info carries a "url" per format), but the
+# API response strips it — so a job for a native format id used
+# to run yt-dlp a SECOND time just to re-discover the same URL.
+# This cache keeps those URLs server-side for a short window so
+# the job can download the file directly instead.
+#
+# Keyed by (source URL as submitted, format id) -> {"url", "ext",
+# "expires_at"}. TTL 300 s: direct URLs are usually signed and
+# short-lived (TikTok CDN, YouTube googlevideo), so 5 minutes is
+# long enough for the extract -> job hop and short enough that
+# an expired URL is unlikely. Entries are NEVER returned to
+# users (the API response still contains no URL) and a stale or
+# failing direct download always falls back to yt-dlp — the
+# cache can only make a download faster, never break it.
+# ---------------------------------------------------------------------------
+_NATIVE_URL_TTL_S = 300.0
+_NATIVE_URL_CACHE_MAX = 200
+_native_urls: dict[tuple[str, str], dict] = {}
+
+
+def _native_url_put(source_url: str, format_id: str, url: str,
+                    ext: str) -> None:
+    """Store one direct URL (evicting the oldest entry first
+    when the cache is full)."""
+    key = (source_url, format_id)
+    if key not in _native_urls and len(_native_urls) >= _NATIVE_URL_CACHE_MAX:
+        _native_urls.pop(next(iter(_native_urls)), None)
+    _native_urls[key] = {
+        "url": url,
+        "ext": (ext or "mp4").lstrip(".").lower(),
+        "expires_at": time.monotonic() + _NATIVE_URL_TTL_S,
+    }
+
+
+def _native_url_get(source_url: str, format_id: str) -> dict | None:
+    """A fresh cached direct URL, or None (missing or expired).
+    Expired entries are removed on read."""
+    key = (source_url, format_id)
+    rec = _native_urls.get(key)
+    if rec is None:
+        return None
+    if rec["expires_at"] <= time.monotonic():
+        _native_urls.pop(key, None)
+        return None
+    return rec
+
+
+def prune_native_urls() -> None:
+    """Drop expired entries (called by the janitor)."""
+    now = time.monotonic()
+    for key in [k for k, rec in _native_urls.items()
+                if rec["expires_at"] <= now]:
+        _native_urls.pop(key, None)
+
+
+def _is_direct_media_url(f: dict) -> bool:
+    """True when a raw format's "url" is a directly downloadable
+    media file. HLS/DASH entries carry a manifest URL instead
+    (.m3u8/.mpd, or protocol m3u8) — downloading that yields a
+    playlist, not media — so they are never cached."""
+    url = f.get("url")
+    if not isinstance(url, str):
+        return False
+    if not url.startswith(("http://", "https://")):
+        return False
+    if f.get("protocol") in ("m3u8", "m3u8_native"):
+        return False
+    low = url.split("?", 1)[0].lower()
+    return not low.endswith((".m3u8", ".mpd"))
+
+
+def _cache_item(info: dict) -> dict | None:
+    """The raw info dict whose formats a job would download:
+    the info itself, or the first entry with formats for a
+    playlist URL (yt-dlp --no-playlist extracts only the first
+    video, and the job downloads that same one)."""
+    entries = info.get("entries")
+    if info.get("_type") == "playlist" and entries:
+        for e in entries:
+            if isinstance(e, dict) and e.get("formats"):
+                return e
+        return None
+    return info
+
+
+def store_native_urls(source_url: str, info: dict) -> int:
+    """Capture direct media URLs from raw yt-dlp info into the
+    cache (server-side only). One entry per video/image format
+    id, plus "audio" for the best audio format (same selection
+    as the normaliser: highest abr). The merged "best" id has
+    no single URL and is not cached. Returns the number of
+    entries stored. Formats without a direct URL (HLS/DASH,
+    DRM, missing url) are skipped silently — the job then runs
+    yt-dlp as before."""
+    item = _cache_item(info)
+    if item is None:
+        return 0
+    stored = 0
+    formats = [f for f in (item.get("formats") or [])
+               if isinstance(f, dict)]
+    for f in formats:
+        if f.get("has_drm") or not _is_direct_media_url(f):
+            continue
+        fid = f.get("format_id")
+        if not fid:
+            continue
+        if _is_video_format(f) or _is_image_format(f):
+            _native_url_put(source_url, str(fid), f["url"],
+                            f.get("ext") or "mp4")
+            stored += 1
+    audio = [f for f in formats
+             if f.get("vcodec") in (None, "none")
+             and f.get("acodec") not in (None, "none")
+             and not f.get("has_drm")
+             and _is_direct_media_url(f)]
+    if audio:
+        best_audio = max(audio, key=lambda f: f.get("abr") or 0)
+        _native_url_put(source_url, "audio", best_audio["url"],
+                        best_audio.get("ext") or "mp3")
+        stored += 1
+    if not formats:
+        # Direct image URL with no formats list (yt-dlp's generic
+        # extractor returns a single top-level media entry).
+        if (item.get("ext") in _IMAGE_EXTS
+                and item.get("vcodec") in (None, "none")
+                and item.get("acodec") in (None, "none")
+                and item.get("url")):
+            _native_url_put(source_url,
+                            str(item.get("format_id") or "0"),
+                            item["url"], item.get("ext") or "jpg")
+            stored += 1
+    return stored
+
+
+async def _download_direct(
+    source_url: str,
+    format_id: str,
+    cached: dict,
+    title_hint: str = "",
+    on_progress=None,
+) -> tuple[Path, str, str, int, dict]:
+    """Download one native format straight from the direct media
+    URL captured at extract time (see store_native_urls).
+
+    Reuses the provider-download helpers where they apply: the
+    proxy-aware httpx client (omegatech._httpx_client) and the
+    SSRF guard (omegatech._validate_provider_url — the URL comes
+    from the platform's own extraction response, but a
+    compromised response must not point the server at internal
+    services). The streaming loop mirrors
+    omegatech._fetch_format (400 MB cap, ftyp check for
+    MP4-family, partial removed on failure) but keeps native
+    logging and the native actual-format contract
+    (_native_actual_format: requested id + known label, quality
+    never invented).
+
+    Same return contract as _download_native. The caller owns
+    cleanup; on ANY exception the temp dir is removed here
+    before re-raising, and the caller falls back to yt-dlp."""
+    direct_url = cached["url"]
+    ext = cached["ext"]
+    omegatech._validate_provider_url(direct_url)
+    tmpdir = Path(tempfile.mkdtemp(prefix="krypt-dl-"))
+    register_temp_dir(tmpdir)
+    try:
+        dest = tmpdir / "media"
+        if not dest.suffix:
+            dest = dest.with_suffix("." + ext)
+        written = 0
+        async with omegatech._httpx_client() as client:
+            async with client.stream(
+                    "GET", direct_url,
+                    timeout=httpx.Timeout(600.0, connect=30.0),
+                    headers={"User-Agent": omegatech._USER_AGENT}) as resp:
+                if resp.status_code != 200:
+                    raise ExtractionError(
+                        "The download failed. Try again.")
+                total = resp.headers.get("content-length")
+                if total is not None:
+                    try:
+                        if int(total) > MAX_BYTES:
+                            raise ExtractionError(
+                                "This file is too large to download "
+                                "through the server "
+                                f"(over {MAX_BYTES // (1024 * 1024)} MB).",
+                                code="TOO_LARGE")
+                    except ValueError:
+                        pass
+                with open(dest, "wb") as fh:
+                    async for chunk in resp.aiter_bytes(64 * 1024):
+                        written += len(chunk)
+                        if written > MAX_BYTES:
+                            raise ExtractionError(
+                                "This file is too large to download "
+                                "through the server "
+                                f"(over {MAX_BYTES // (1024 * 1024)} MB).",
+                                code="TOO_LARGE")
+                        fh.write(chunk)
+        if written == 0:
+            raise ExtractionError("The download produced an empty file.",
+                                  code="DOWNLOAD_EMPTY")
+        if ext in ("mp4", "m4a", "mov"):
+            try:
+                with open(dest, "rb") as fh:
+                    head = fh.read(32)
+            except OSError:
+                head = b""
+            if len(head) < 8 or head[4:8] != b"ftyp":
+                raise ExtractionError(
+                    "The downloaded file is not a valid video file.",
+                    code="DOWNLOAD_FAILED")
+        size = dest.stat().st_size
+        if size > MAX_BYTES:
+            raise ExtractionError(
+                "This file is too large to download through the server "
+                f"(over {MAX_BYTES // (1024 * 1024)} MB).",
+                code="TOO_LARGE")
+        if on_progress is not None:
+            on_progress({"status": "finished"})
+        title = title_hint or dest.stem or "krypt-media"
+        filename = sanitize_filename(title, ext)
+        mime = mime_for_ext(ext)
+        logger.info("download direct cache url=%s format=%s "
+                    "outcome=ok bytes=%d",
+                    source_url[:150], format_id, size)
+        return (dest, filename, mime, size,
+                _native_actual_format(format_id, ext, size))
+    except BaseException:
+        _cleanup_dir(tmpdir)
+        unregister_temp_dir(tmpdir)
+        raise
 
 
 def _native_actual_format(format_id: str, ext: str,
@@ -453,11 +696,14 @@ async def download_media(
     second. A format id starting with "omega-" names an
     OmegaTech quality explicitly and goes straight to the
     fallback (native has no such id). Any other id ("best",
-    "audio", or a concrete yt-dlp id) tries the native download
-    first; when native fails — or hangs in extraction with no
-    progress for _NATIVE_STUCK_S — the download is retried
-    through OmegaTech, which re-resolves the URL for a fresh
-    provider token. When both fail, the ORIGINAL native error
+    "audio", or a concrete yt-dlp id) first tries the direct
+    media URL captured at extract time (see store_native_urls —
+    no yt-dlp re-run when the extract just ran); when there is
+    no cached URL, or the direct download fails for any reason,
+    it tries the native download first; when native fails — or
+    hangs in extraction with no progress for _NATIVE_STUCK_S —
+    the download is retried through OmegaTech, which re-resolves
+    the URL for a fresh provider token. When both fail, the ORIGINAL native error
     is raised (already a user-facing message; no provider
     internals leak). The selected quality is honoured: the
     fallback downloads the exact requested OmegaTech format,
@@ -496,6 +742,9 @@ async def download_media(
         raise ExtractionError(
             "That link is not from a supported platform.",
             code="UNSUPPORTED_PLATFORM")
+    # The cache key is the URL as submitted (pre-rewrite) — the
+    # same key store_native_urls used at extract time.
+    source_url = url
     url = rewrite_url(platform["id"], url)
 
     # An explicit OmegaTech quality never touches native.
@@ -504,6 +753,25 @@ async def download_media(
                     "(explicit omega id)", url[:150], format_id)
         return await _download_via_omegatech(
             url, format_id, title_hint, on_progress)
+
+    # Native format: try the direct URL captured at extract time
+    # first — it downloads the file without re-running yt-dlp.
+    # Any failure (expired/signed URL, 403/404, network error)
+    # falls back to yt-dlp below; the cache can only make a
+    # download faster, never break it.
+    cached = _native_url_get(source_url, format_id)
+    if cached is not None:
+        try:
+            return await _download_direct(
+                source_url, format_id, cached, title_hint, on_progress)
+        except Exception:
+            logger.info(
+                "download direct cache url=%s format=%s outcome=failed "
+                "— falling back to yt-dlp",
+                source_url[:150], format_id)
+    else:
+        logger.info("download direct cache url=%s format=%s outcome=miss",
+                    source_url[:150], format_id)
 
     # Native first, with a stuck watchdog. The progress hook
     # records whether yt-dlp has started downloading; extraction
