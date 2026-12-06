@@ -60,7 +60,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import mimetypes
 import re
 import secrets
 import shutil
@@ -77,7 +76,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from . import __version__, config, jobs, omegatech
-from .downloader import MAX_BYTES, cleanup_file, download_media, sanitize_filename
+from .downloader import (
+    MAX_BYTES,
+    cleanup_file,
+    download_media,
+    mime_for_ext,
+    sanitize_filename,
+)
 
 # Make the app's own INFO logs visible. Uvicorn's logging config
 # leaves the root logger without a handler, so INFO from our
@@ -234,9 +239,12 @@ _background_tasks: set[asyncio.Task] = set()
 # takes ONLY the token — it accepts no URL parameter, so it
 # cannot be used as an open proxy / SSRF vector. Tokens live
 # KRYPT_TEMP_TTL_SECONDS (900 s, same as temp files) and are
-# pruned by the janitor; a token may be used more than once
-# inside its lifetime (each hit re-resolves for a fresh
-# provider token and re-downloads the file).
+# pruned by the janitor. Tokens are SINGLE-USE: the token is
+# deleted from the store as soon as a request for it is
+# validated, before any download starts, so a second request
+# with the same token gets 404 MEDIA_NOT_FOUND. An interrupted
+# download does not restore the token — the user re-extracts
+# for a fresh link.
 # ---------------------------------------------------------------------------
 _media_tokens: dict[str, dict] = {}
 
@@ -365,6 +373,25 @@ def _busy_response() -> JSONResponse:
                                       "Try again shortly."}},
         headers={"Retry-After": "30"},
     )
+
+
+def _quality_headers(requested_id: str,
+                     actual_format: dict | None) -> dict:
+    """X-Krypt-* response headers reporting the quality that
+    was ACTUALLY downloaded (used by the proxy, the legacy
+    download, and the job download). X-Krypt-Format is the
+    actual format id, X-Krypt-Quality its display label, and
+    X-Krypt-Quality-Note is present only when the requested
+    quality was substituted (see omegatech.quality_note)."""
+    headers: dict[str, str] = {}
+    if actual_format is not None:
+        headers["X-Krypt-Format"] = str(actual_format.get("id") or "")
+        headers["X-Krypt-Quality"] = str(
+            actual_format.get("label") or "")
+        note = omegatech.quality_note(requested_id, actual_format)
+        if note:
+            headers["X-Krypt-Quality-Note"] = note
+    return headers
 
 
 class ExtractRequest(BaseModel):
@@ -535,7 +562,7 @@ def _omegatech_response(source_url: str, platform_id: str,
     formats: list[dict] = []
     for fmt in result["formats"]:
         public = {k: fmt.get(k) for k in (
-            "id", "label", "ext", "type", "width", "height",
+            "id", "label", "ext", "type", "quality", "width", "height",
             "filesize", "filesizeLabel")}
         token = _issue_media_token(
             source_url, fmt["id"], result.get("title") or "",
@@ -666,7 +693,7 @@ async def download(
         _release_slot()
         raise exc
     try:
-        path, filename, mime, _size = await asyncio.wait_for(
+        path, filename, mime, _size, actual_format = await asyncio.wait_for(
             download_media(url, formatId, title),
             timeout=config.KRYPT_DOWNLOAD_TIMEOUT_S,
         )
@@ -683,11 +710,14 @@ async def download(
 
     background.add_task(cleanup_file, path)
     disposition = "inline" if mode == "preview" else "attachment"
+    headers = {"Content-Disposition":
+               f'{disposition}; filename="{filename}"'}
+    headers.update(_quality_headers(formatId, actual_format))
     return FileResponse(
         path,
         media_type=mime,
         filename=filename,
-        headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
+        headers=headers,
     )
 
 
@@ -707,6 +737,8 @@ async def download(
 @app.get("/api/media/{token}")
 async def download_media_token(background: BackgroundTasks, token: str,
                                request: Request):
+    # Rate limit FIRST, before the token lookup, so brute-forcing
+    # tokens is rate-limited (5/min per IP on the download bucket).
     _check_rate(request, "download", config.KRYPT_RATE_LIMIT_DOWNLOAD_PER_MIN)
     rec = _media_tokens.get(token)
     if rec is None or rec["expires_at"] <= time.monotonic():
@@ -717,6 +749,10 @@ async def download_media_token(background: BackgroundTasks, token: str,
         return _error(404, "MEDIA_NOT_FOUND",
                        "That download link has expired. Extract the video "
                        "again to get a fresh link.")
+    # Single-use: delete the token NOW, before any download
+    # starts, so a second request with the same token gets 404.
+    # An interrupted download does not restore it.
+    _media_tokens.pop(token, None)
     if not _acquire_slot():
         return _busy_response()
     try:
@@ -733,7 +769,7 @@ async def download_media_token(background: BackgroundTasks, token: str,
 
     try:
         try:
-            actual = await asyncio.wait_for(
+            actual_path, actual_format = await asyncio.wait_for(
                 omegatech.download_format(
                     rec["source_url"], rec["format_id"],
                     str(tmpdir / "media")),
@@ -747,20 +783,22 @@ async def download_media_token(background: BackgroundTasks, token: str,
         except ExtractionError as exc:
             _drop_tmpdir()
             return _error(502, exc.code, exc.message)
-        path = Path(actual)
+        path = Path(actual_path)
         size = path.stat().st_size
         filename = sanitize_filename(
             rec["title"], path.suffix.lstrip(".") or rec["ext"])
-        mime, _ = mimetypes.guess_type(filename)
+        mime = mime_for_ext(path.suffix.lstrip(".") or rec["ext"])
         logger.info("media proxy token=%s outcome=ok format=%s bytes=%d",
                     token[:12], rec["format_id"], size)
         background.add_task(cleanup_file, path)
+        headers = {"Content-Disposition":
+                   f'attachment; filename="{filename}"'}
+        headers.update(_quality_headers(rec["format_id"], actual_format))
         return FileResponse(
             path,
-            media_type=mime or "application/octet-stream",
+            media_type=mime,
             filename=filename,
-            headers={"Content-Disposition":
-                     f'attachment; filename="{filename}"'},
+            headers=headers,
         )
     except BaseException:
         # Unexpected failure after the download started: never
@@ -815,7 +853,7 @@ async def _run_job(job_id: str, url: str, format_id: str, title: str) -> None:
             return
         jobs.update_job(job_id, status="working", stage="extracting", progress=0)
         try:
-            path, filename, _mime, _size = await asyncio.wait_for(
+            path, filename, _mime, _size, actual_format = await asyncio.wait_for(
                 download_media(url, format_id, title,
                                on_progress=_progress_hook(job_id)),
                 timeout=config.KRYPT_DOWNLOAD_TIMEOUT_S,
@@ -837,11 +875,17 @@ async def _run_job(job_id: str, url: str, format_id: str, title: str) -> None:
             return
         # Hand the file to the job store: it now owns cleanup (expiry
         # or after serving) and the temp janitor must not delete it early.
+        # Record the ACTUAL downloaded format (and a quality note
+        # when it differs from the requested id) so the status
+        # endpoint reports the real quality, never a silent
+        # substitution.
         unregister_temp_dir(path.parent)
         jobs.set_file(job_id, path, filename)
         jobs.update_job(
             job_id, status="done", progress=100,
             title=title or filename.rsplit(".", 1)[0],
+            downloadedFormat=omegatech.public_format(actual_format),
+            qualityNote=omegatech.quality_note(format_id, actual_format),
         )
     finally:
         _release_slot()
@@ -910,8 +954,13 @@ async def download_job(background: BackgroundTasks, job_id: str,
         jobs.remove_job(job_id)
 
     background.add_task(_after_served)
+    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+    headers.update(_quality_headers(
+        job.get("requestedFormatId") or job.get("formatId") or "best",
+        job.get("downloadedFormat")))
     return FileResponse(
         path,
+        media_type=mime_for_ext(path.suffix.lstrip(".")),
         filename=filename,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers=headers,
     )
