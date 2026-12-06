@@ -44,23 +44,40 @@ Failures never return fabricated results.
 
 ## Fallback provider (OmegaTech)
 
-Native yt-dlp extraction is always tried first. When it fails,
-times out, or returns no usable formats, the API falls back to
-OmegaTech's public resolvers (`krypt/omegatech.py`): the
-universal resolver first, then the alternative resolver. This
-is what makes YouTube work from Render, where native extraction
-is blocked. The working platforms keep their native path.
+The API tries one provider first per platform, by measured
+live-on-Render timings (`krypt/platforms.py`
+`PREFERRED_PROVIDER`): OmegaTech first for YouTube, TikTok and
+X (YouTube native never succeeds from Render; TikTok and X
+resolve in ~3 s via OmegaTech vs ~10 s natively, with
+downloads verified end to end), native yt-dlp first for the
+rest (Instagram keeps its real title + audio natively,
+Facebook is faster natively, Pinterest's video pins only
+resolve natively, Vimeo only works natively). The other
+provider is always tried when the first fails, times out, or
+returns no usable formats, so a platform that only works on
+one provider still works — it is just reached faster. When
+OmegaTech is tried first it gets a 20 s resolve budget (it
+normally answers in 1–3 s); as a fallback it keeps a 70 s
+budget. This is what makes YouTube work from Render, where
+native extraction is blocked.
 
 - The extract response reports which provider served it
   (`"provider": "native" | "omegatech"`); nothing else about
   the response shape changes.
+- A native extract also caches its formats' direct media URLs
+  server-side for 5 minutes (`krypt/downloader.py`
+  `store_native_urls`), so a job for a native format downloads
+  straight from the cached URL instead of re-running yt-dlp;
+  those URLs never appear in any API response, and any failure
+  of the direct download falls back to yt-dlp.
 - OmegaTech formats use ids `best`, `audio`, and
   `omega-<quality>` (e.g. `omega-1080p`, `omega-HD`); a job or
   download with an `omega-` id goes straight to the fallback,
-  while `best`/`audio` try native first and fall back only if
-  native fails or hangs in extraction with no progress for
-  120 s. If both providers fail, the API returns the existing
-  `EXTRACTION_FAILED` error — no provider internals leak.
+  while `best`/`audio` try the cached direct URL, then native,
+  and fall back to OmegaTech only if native fails or hangs in
+  extraction with no progress for 120 s. If both providers
+  fail, the API returns the existing `EXTRACTION_FAILED` error
+  — no provider internals leak.
 - OmegaTech media URLs are tokenized and may expire, so they
   are never returned to users and never reused: every download
   re-resolves the source URL for a fresh provider URL, and
