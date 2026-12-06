@@ -291,11 +291,16 @@ def _build_formats(video: list[dict], audio: list[dict],
                    image: list[dict]) -> list[dict]:
     """Normalized format list from classified provider entries.
 
-    Video: one quality -> just "best"; several qualities ->
-    "best" (a copy of the highest) plus one "omega-<quality>"
-    per quality. Audio: one "audio" entry (the largest when
-    several). Image (only when there is no video): one "best"
-    image entry, the largest available.
+    Video: one quality -> just "omega-best"; several qualities
+    -> "omega-best" (a copy of the highest) plus one
+    "omega-<quality>" per quality. Audio: one "omega-audio"
+    entry (the largest when several). Image (only when there
+    is no video): one "omega-best" image entry, the largest
+    available. The "omega-" prefix is deliberate: it makes an
+    OmegaTech format unambiguous, so a job or proxy download
+    for that id goes straight to OmegaTech instead of trying
+    native yt-dlp first (which, for YouTube on Render, would
+    succeed slowly at a lower quality and never fall back).
     """
     formats: list[dict] = []
     video = _dedupe(video)
@@ -303,12 +308,13 @@ def _build_formats(video: list[dict], audio: list[dict],
     video.sort(key=lambda e: (_parse_dims(
         e.get("quality"), e.get("label"))[1] or 0), reverse=True)
     if len(video) == 1:
-        fmt = _entry_format(video[0], "video", "best",
+        fmt = _entry_format(video[0], "video", "omega-best",
                             _quality_label(video[0], "video"))
         if fmt is not None:
             formats.append(fmt)
     elif len(video) > 1:
-        best = _entry_format(video[0], "video", "best", "Best quality")
+        best = _entry_format(video[0], "video", "omega-best",
+                             "Best quality")
         if best is not None:
             formats.append(best)
         for entry in video:
@@ -323,19 +329,19 @@ def _build_formats(video: list[dict], audio: list[dict],
         entry = audio[0]
         ext = entry.get("extension") or _infer_ext(
             entry.get("url"), entry.get("mime_type"), "audio")
-        fmt = _entry_format(entry, "audio", "audio",
+        fmt = _entry_format(entry, "audio", "omega-audio",
                             _audio_label(entry, str(ext).lower()))
         if fmt is not None:
             formats.append(fmt)
     if not formats:
         # Image-only result (e.g. a Pinterest pin the provider
-        # could only fetch as an image): one "best" image.
+        # could only fetch as an image): one "omega-best" image.
         image = _dedupe(image)
         if image:
             image.sort(key=lambda e: _to_int(e.get("size")) or 0,
                        reverse=True)
             entry = image[0]
-            fmt = _entry_format(entry, "image", "best",
+            fmt = _entry_format(entry, "image", "omega-best",
                                 _quality_label(entry, "image")
                                 if entry.get("label") else
                                 "Original quality")
@@ -551,27 +557,30 @@ async def resolve(source_url: str,
 
 
 def _pick_format(formats: list[dict], format_id: str) -> dict | None:
-    """The format to download for a requested id. "best" is the
-    best video (or the audio/image when there is no video);
-    "audio" is the audio track; "omega-<quality>" is that exact
-    quality; anything else (a stale native id, a concrete
-    yt-dlp id) falls back to the best video and logs it — the
-    caller decides whether that substitution is acceptable.
-    Returns None only when no format can satisfy the request
-    (e.g. "audio" when the provider returned no audio)."""
+    """The format to download for a requested id. "omega-best"
+    is the best video (or the audio/image when there is no
+    video); "omega-audio" is the audio track; "omega-<quality>"
+    is that exact quality. The generic "best" / "audio" ids
+    are kept for backward compatibility and map to the same
+    best video / audio track. Anything else (a stale native
+    id, a concrete yt-dlp id) falls back to the best video and
+    logs it — the caller decides whether that substitution is
+    acceptable. Returns None only when no format can satisfy
+    the request (e.g. "audio" when the provider returned no
+    audio)."""
     if not formats:
         return None
-    if format_id == "best":
+    if format_id in ("best", "omega-best"):
         for f in formats:
-            if f["id"] == "best":
+            if f["id"] in ("best", "omega-best"):
                 return f
         for f in formats:
             if f["type"] == "video":
                 return f
         return formats[0]
-    if format_id == "audio":
+    if format_id in ("audio", "omega-audio"):
         for f in formats:
-            if f["id"] == "audio" or f["type"] == "audio":
+            if f["id"] in ("audio", "omega-audio") or f["type"] == "audio":
                 return f
         return None
     for f in formats:
