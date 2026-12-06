@@ -880,3 +880,196 @@ def test_youtube_native_chain_is_two_attempts(monkeypatch):
         asyncio.run(extract_info(
             "https://www.youtube.com/watch?v=jNQXAC9IVRw"))
     assert calls == [("web,android,ios", 15.0), ("android", 10.0)]
+
+
+# ---------------------------------------------------------------------------
+# Native direct-URL cache (krypt/downloader.py store_native_urls)
+# ---------------------------------------------------------------------------
+
+FAKE_MP4_BODY = (b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00"
+                 + b"\x00" * 100)
+
+FAKE_INFO_WITH_URLS = {
+    "id": "abc123",
+    "title": "Test video",
+    "uploader": "Tester",
+    "duration": 60,
+    "webpage_url": "https://www.instagram.com/reel/ABC123/",
+    "thumbnail": "https://example.com/thumb.jpg",
+    "formats": [
+        {"format_id": "137", "ext": "mp4", "vcodec": "avc1",
+         "acodec": "none", "width": 1920, "height": 1080,
+         "filesize": 50_000_000,
+         "url": "https://cdn.example.com/video-1080.mp4"},
+        {"format_id": "22", "ext": "mp4", "vcodec": "avc1",
+         "acodec": "mp4a", "width": 1280, "height": 720,
+         "filesize": 28_000_000,
+         "url": "https://cdn.example.com/video-720.mp4"},
+        {"format_id": "140", "ext": "m4a", "vcodec": "none",
+         "acodec": "mp4a", "abr": 128, "filesize": 3_000_000,
+         "url": "https://cdn.example.com/audio-128.m4a"},
+        # HLS manifest: a video format by codec, but its URL is a
+        # playlist, not media — it must NOT be cached.
+        {"format_id": "hls-720", "ext": "mp4", "vcodec": "avc1",
+         "acodec": "mp4a", "width": 1280, "height": 720,
+         "protocol": "m3u8",
+         "url": "https://cdn.example.com/video-720.m3u8"},
+    ],
+}
+
+INSTAGRAM_URL = "https://www.instagram.com/reel/ABC123/"
+
+
+class _FakeHttpxResp:
+    def __init__(self, status, body):
+        self.status_code = status
+        self.headers = {"content-length": str(len(body))}
+        self._body = body
+
+    async def aiter_bytes(self, n):
+        yield self._body
+
+
+class _FakeHttpxStream:
+    def __init__(self, resp):
+        self._resp = resp
+
+    async def __aenter__(self):
+        return self._resp
+
+    async def __aexit__(self, *a):
+        return False
+
+
+def _fake_httpx_client(by_url):
+    """Fake httpx client whose stream returns the (status, body)
+    mapped for each URL."""
+    class _FakeClient:
+        def stream(self, method, url, **kwargs):
+            status, body = by_url[url]
+            return _FakeHttpxStream(_FakeHttpxResp(status, body))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    return _FakeClient()
+
+
+def test_store_native_urls_captures_direct_urls():
+    """store_native_urls captures one entry per video/image
+    format id plus "audio" for the best audio format; HLS
+    manifests are skipped, and the merged "best" id (no single
+    URL) is not cached."""
+    import krypt.downloader as dl
+
+    dl._native_urls.clear()
+    n = dl.store_native_urls(INSTAGRAM_URL, FAKE_INFO_WITH_URLS)
+    assert n == 3  # 137, 22, audio
+    assert dl._native_url_get(INSTAGRAM_URL, "22")["url"] == \
+        "https://cdn.example.com/video-720.mp4"
+    assert dl._native_url_get(INSTAGRAM_URL, "137")["url"] == \
+        "https://cdn.example.com/video-1080.mp4"
+    assert dl._native_url_get(INSTAGRAM_URL, "audio")["url"] == \
+        "https://cdn.example.com/audio-128.m4a"
+    assert dl._native_url_get(INSTAGRAM_URL, "hls-720") is None
+    assert dl._native_url_get(INSTAGRAM_URL, "best") is None
+    dl._native_urls.clear()
+
+
+def test_store_native_urls_skips_formats_without_url():
+    """Formats with no direct URL (the existing FAKE_VIDEO_INFO)
+    store nothing — the job then runs yt-dlp as before."""
+    import krypt.downloader as dl
+
+    dl._native_urls.clear()
+    assert dl.store_native_urls(
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        FAKE_VIDEO_INFO) == 0
+    dl._native_urls.clear()
+
+
+def test_native_url_cache_expiry(monkeypatch):
+    """Entries past their TTL read as missing (and are removed
+    on read) — a stale signed URL is never used."""
+    import krypt.downloader as dl
+
+    dl._native_urls.clear()
+    monkeypatch.setattr(dl, "_NATIVE_URL_TTL_S", -1.0)
+    assert dl.store_native_urls(INSTAGRAM_URL,
+                                FAKE_INFO_WITH_URLS) == 3
+    assert dl._native_url_get(INSTAGRAM_URL, "22") is None
+    dl.prune_native_urls()
+    assert dl._native_urls == {}
+    dl._native_urls.clear()
+
+
+def test_download_media_uses_cached_direct_url(monkeypatch):
+    """A native job with a cached direct URL downloads straight
+    from it — yt-dlp is never run."""
+    import asyncio
+
+    import krypt.downloader as dl
+    import krypt.omegatech as ot
+
+    dl._native_urls.clear()
+    assert dl.store_native_urls(INSTAGRAM_URL,
+                                FAKE_INFO_WITH_URLS) == 3
+    by_url = {
+        "https://cdn.example.com/video-720.mp4": (200, FAKE_MP4_BODY),
+    }
+    monkeypatch.setattr(ot, "_httpx_client",
+                        lambda: _fake_httpx_client(by_url))
+
+    async def _must_not_run(*a, **k):
+        raise AssertionError(
+            "yt-dlp must not run when the direct URL is cached")
+
+    monkeypatch.setattr(dl, "_download_native", _must_not_run)
+    path, filename, mime, size, actual = asyncio.run(
+        dl.download_media(INSTAGRAM_URL, "22", "Test video"))
+    try:
+        assert Path(path).read_bytes() == FAKE_MP4_BODY
+        assert mime == "video/mp4"
+        assert actual["id"] == "22"
+        assert size == len(FAKE_MP4_BODY)
+    finally:
+        dl.cleanup_file(path)
+        dl._native_urls.clear()
+
+
+def test_download_media_direct_failure_falls_back_to_ytdlp(monkeypatch):
+    """A cached direct URL that answers 404 (expired/signed
+    link) falls back to yt-dlp instead of failing."""
+    import asyncio
+    from pathlib import Path as _Path
+
+    import krypt.downloader as dl
+    import krypt.omegatech as ot
+
+    dl._native_urls.clear()
+    assert dl.store_native_urls(INSTAGRAM_URL,
+                                FAKE_INFO_WITH_URLS) == 3
+    by_url = {
+        "https://cdn.example.com/video-720.mp4": (404, b""),
+    }
+    monkeypatch.setattr(ot, "_httpx_client",
+                        lambda: _fake_httpx_client(by_url))
+
+    async def _fake_native(url, format_id, title_hint="",
+                           on_progress=None):
+        return (_Path("/tmp/fake-native.mp4"), "native.mp4",
+                "video/mp4", len(FAKE_MP4_BODY),
+                {"id": format_id, "label": format_id, "ext": "mp4",
+                 "type": "video", "quality": None, "width": None,
+                 "height": None, "filesize": len(FAKE_MP4_BODY),
+                 "filesizeLabel": None})
+
+    monkeypatch.setattr(dl, "_download_native", _fake_native)
+    path, filename, mime, size, actual = asyncio.run(
+        dl.download_media(INSTAGRAM_URL, "22", "Test video"))
+    assert str(path) == "/tmp/fake-native.mp4"
+    assert actual["id"] == "22"
+    dl._native_urls.clear()
