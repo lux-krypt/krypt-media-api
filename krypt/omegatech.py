@@ -35,6 +35,7 @@ no cookies, no tokens are hardcoded or stored.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -128,6 +129,89 @@ def _short_url(url: str) -> str:
         return urlparse(url).netloc or "url"
     except Exception:
         return "url"
+
+
+# Hostnames that are never a legitimate provider media host.
+_BLOCKED_SUFFIXES = (".local", ".internal", ".lan")
+
+
+def _validate_provider_url(url: str) -> None:
+    """Defense-in-depth SSRF guard for a provider media URL.
+
+    Provider URLs come from OmegaTech (a trusted source), but
+    a malicious or compromised provider response must not be
+    able to point the server at internal services (e.g. the
+    cloud metadata endpoint 169.254.169.254). Reject the URL
+    when its scheme is not http/https, its hostname is empty,
+    "localhost", or ends with a private suffix, or it is an IP
+    literal that is loopback, private, link-local, or
+    reserved. Only the hostname / IP literal is inspected —
+    no DNS lookup is done, so this cannot be bypassed by a
+    slow or spoofed resolver and adds no latency. Raises
+    ExtractionError (never fetches) on any rejection."""
+    try:
+        parsed = urlparse(url)
+    except Exception as exc:
+        raise ExtractionError(
+            "The provider returned an unusable media link.") from exc
+    if parsed.scheme not in ("http", "https"):
+        raise ExtractionError(
+            "The provider returned an unusable media link.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host == "localhost":
+        raise ExtractionError(
+            "The provider returned an unusable media link.")
+    if host.endswith(_BLOCKED_SUFFIXES):
+        raise ExtractionError(
+            "The provider returned an unusable media link.")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return  # a hostname, not an IP literal — allowed
+    if (ip.is_loopback or ip.is_private or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+        raise ExtractionError(
+            "The provider returned an unusable media link.")
+
+
+def public_format(fmt: dict | None) -> dict | None:
+    """The public-safe view of a normalized format: everything
+    a caller may store or return, with the internal
+    provider_url stripped. Returns None for a None input."""
+    if fmt is None:
+        return None
+    return {k: fmt.get(k) for k in (
+        "id", "label", "ext", "type", "quality", "width", "height",
+        "filesize", "filesizeLabel")}
+
+
+def quality_note(requested_id: str, actual: dict | None) -> str | None:
+    """Human-readable note when the downloaded quality differs
+    from the requested one, else None.
+
+    The aliases "best"/"omega-best" mean "the best available
+    video" and "audio"/"omega-audio" mean "the audio track", so
+    any video (resp. audio) satisfies them and there is no
+    substitution. A specific "omega-<quality>" id is only
+    satisfied by that exact id; anything else is a
+    substitution and is reported (e.g. "Requested 1080p was
+    unavailable; downloaded 360p instead."). An unknown id
+    (e.g. a stale native id) that fell back to the best video
+    is also reported."""
+    if actual is None:
+        return None
+    actual_id = actual.get("id") or ""
+    if requested_id in ("best", "omega-best"):
+        return None
+    if requested_id in ("audio", "omega-audio"):
+        return None
+    if requested_id == actual_id:
+        return None
+    requested_label = requested_id[len("omega-"):] \
+        if requested_id.startswith("omega-") else requested_id
+    actual_label = actual.get("label") or actual_id
+    return (f"Requested {requested_label} was unavailable; "
+            f"downloaded {actual_label} instead.")
 
 
 def _to_int(value) -> int | None:
@@ -243,11 +327,23 @@ def _entry_format(entry: dict, kind: str, format_id: str,
         {"video": "mp4", "audio": "mp3", "image": "jpg"}[kind])
     width, height = _parse_dims(entry.get("quality"), entry.get("label"))
     size = _to_int(entry.get("size"))
+    # "quality" is the provider's quality string when present
+    # (e.g. "1080"), else the display label when it is
+    # informative, else None. It is what the job status and
+    # the X-Krypt-Quality header report as the actual quality.
+    quality = entry.get("quality")
+    if quality is not None and str(quality).strip():
+        quality = str(quality).strip()
+    elif label and label != "Best quality":
+        quality = label
+    else:
+        quality = None
     return {
         "id": format_id,
         "label": label,
         "ext": ext,
         "type": kind,
+        "quality": quality,
         "width": width,
         "height": height,
         "filesize": size,
@@ -287,41 +383,50 @@ def _classify_medias(medias: list[dict]) -> tuple[list, list, list]:
     return video, audio, image
 
 
+def _video_format_id(entry: dict, label: str) -> str:
+    """Format id for one video entry. When the entry carries a
+    specific quality/label, the id encodes it ("omega-1080p",
+    "omega-360p", "omega-HD") so the exact quality the user
+    selected is preserved all the way to the download — the
+    downloader can then check whether that quality is still
+    available on re-resolve. Only when the entry has no usable
+    quality or label at all (e.g. TikTok, where both are null)
+    does the id fall back to the generic "omega-best"."""
+    if not entry.get("quality") and not entry.get("label"):
+        return "omega-best"
+    return _omega_id(label)
+
+
 def _build_formats(video: list[dict], audio: list[dict],
                    image: list[dict]) -> list[dict]:
     """Normalized format list from classified provider entries.
 
-    Video: one quality -> just "omega-best"; several qualities
-    -> "omega-best" (a copy of the highest) plus one
-    "omega-<quality>" per quality. Audio: one "omega-audio"
-    entry (the largest when several). Image (only when there
-    is no video): one "omega-best" image entry, the largest
-    available. The "omega-" prefix is deliberate: it makes an
-    OmegaTech format unambiguous, so a job or proxy download
-    for that id goes straight to OmegaTech instead of trying
-    native yt-dlp first (which, for YouTube on Render, would
-    succeed slowly at a lower quality and never fall back).
+    Video: every entry gets a SPECIFIC id encoding its quality
+    ("omega-1080p", "omega-360p", "omega-HD"), highest quality
+    first — the "best" video is simply the first entry in the
+    list, not a separate generic id. Only a video entry with no
+    usable quality or label at all (TikTok/Instagram, where
+    both are null) gets the generic "omega-best" id, because
+    there is no specific quality to preserve. Audio: one
+    "omega-audio" entry (the largest when several). Image (only
+    when there is no video): one "omega-best" image entry, the
+    largest available. The "omega-" prefix is deliberate: it
+    makes an OmegaTech format unambiguous, so a job or proxy
+    download for that id goes straight to OmegaTech instead of
+    trying native yt-dlp first (which, for YouTube on Render,
+    would succeed slowly at a lower quality and never fall back).
     """
     formats: list[dict] = []
     video = _dedupe(video)
     # Highest quality first (height desc; unknown height last).
     video.sort(key=lambda e: (_parse_dims(
         e.get("quality"), e.get("label"))[1] or 0), reverse=True)
-    if len(video) == 1:
-        fmt = _entry_format(video[0], "video", "omega-best",
-                            _quality_label(video[0], "video"))
+    for entry in video:
+        label = _quality_label(entry, "video")
+        fmt = _entry_format(entry, "video",
+                            _video_format_id(entry, label), label)
         if fmt is not None:
             formats.append(fmt)
-    elif len(video) > 1:
-        best = _entry_format(video[0], "video", "omega-best",
-                             "Best quality")
-        if best is not None:
-            formats.append(best)
-        for entry in video:
-            label = _quality_label(entry, "video")
-            fmt = _entry_format(entry, "video", _omega_id(label), label)
-            if fmt is not None:
-                formats.append(fmt)
     audio = _dedupe(audio)
     if audio:
         # Largest audio entry (by size; unknown size sorts last).
@@ -557,17 +662,22 @@ async def resolve(source_url: str,
 
 
 def _pick_format(formats: list[dict], format_id: str) -> dict | None:
-    """The format to download for a requested id. "omega-best"
-    is the best video (or the audio/image when there is no
-    video); "omega-audio" is the audio track; "omega-<quality>"
-    is that exact quality. The generic "best" / "audio" ids
-    are kept for backward compatibility and map to the same
-    best video / audio track. Anything else (a stale native
-    id, a concrete yt-dlp id) falls back to the best video and
-    logs it — the caller decides whether that substitution is
-    acceptable. Returns None only when no format can satisfy
-    the request (e.g. "audio" when the provider returned no
-    audio)."""
+    """The format to download for a requested id.
+
+    Fallback rule: "best"/"omega-best" is the best video (or
+    the audio/image when there is no video); "audio"/
+    "omega-audio" is the audio track; "omega-<quality>" is
+    that exact quality. When a specific "omega-<quality>" id
+    is not present in the fresh resolve, the best available
+    video is picked instead (logged) — the caller detects the
+    substitution by comparing the requested id to the picked
+    format's id (see quality_note). An audio request with no
+    audio available returns None (video is never substituted
+    for audio). Anything else (a stale native id, a concrete
+    yt-dlp id) falls back to the best video and logs it.
+    Returns None only when no format can satisfy the request
+    (e.g. "audio" when the provider returned no audio, or a
+    video request when no video is available)."""
     if not formats:
         return None
     if format_id in ("best", "omega-best"):
@@ -601,14 +711,28 @@ def _pick_format(formats: list[dict], format_id: str) -> dict | None:
 
 
 async def download_format(source_url: str, format_id: str,
-                          dest_path: str) -> str:
+                          dest_path: str) -> tuple[str, dict | None]:
     """Download one OmegaTech format to a file.
 
     Re-resolves the source URL FIRST, every time: provider
     media URLs are tokenized and may expire, so a URL from an
     earlier extract must never be reused. The matching format
-    is picked from the fresh result (an exact quality that is
-    gone on re-resolve falls back to the best video, logged).
+    is picked from the fresh result.
+
+    Fallback rule (documented, deterministic): the aliases
+    "best"/"omega-best" download the best available video and
+    "audio"/"omega-audio" download the audio track. A specific
+    "omega-<quality>" id downloads that exact quality when it
+    is still present; when it is gone on re-resolve, the best
+    available video is downloaded instead (logged) and the
+    caller can detect the substitution by comparing the
+    requested id to the returned actual format's id (see
+    quality_note). An audio request with no audio available
+    returns an error — video is never substituted for audio.
+    When no video is available at all, an error is returned.
+
+    The provider media URL is validated by
+    _validate_provider_url before any fetch (SSRF guard).
 
     `dest_path` may omit the extension — the format's
     extension is appended and the ACTUAL path is returned.
@@ -617,7 +741,11 @@ async def download_format(source_url: str, format_id: str,
     non-empty (and, for MP4-family containers, checked for an
     ftyp box near the start), and the partial file is removed
     on any failure. Raises ExtractionError on any failure.
-    Returns the actual file path on success.
+    Returns (actual_file_path, actual_format) where
+    actual_format is the public-safe format dict that was
+    ACTUALLY downloaded (id, label, ext, type, quality,
+    filesize, ... — no provider_url), or (path, None) only
+    when no format info exists (should not happen).
     """
     result = await resolve(source_url)
     if result is None:
@@ -629,6 +757,7 @@ async def download_format(source_url: str, format_id: str,
             "That quality is no longer available for this media. "
             "Try another quality.")
     provider_url = fmt["provider_url"]
+    _validate_provider_url(provider_url)
     short = source_url if len(source_url) <= 150 else source_url[:147] + "..."
     logger.info(
         "omegatech download: provider_url=%s format=%s (%s) url=%s",
@@ -699,7 +828,7 @@ async def download_format(source_url: str, format_id: str,
                 code="DOWNLOAD_FAILED")
     logger.info("omegatech download ok: format=%s bytes=%d url=%s",
                 fmt["id"], written, short)
-    return str(dest)
+    return str(dest), public_format(fmt)
 
 
 def _remove_partial(path: Path) -> None:
