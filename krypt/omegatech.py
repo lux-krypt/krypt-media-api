@@ -710,55 +710,56 @@ def _pick_format(formats: list[dict], format_id: str) -> dict | None:
     return None
 
 
-async def download_format(source_url: str, format_id: str,
-                          dest_path: str) -> tuple[str, dict | None]:
-    """Download one OmegaTech format to a file.
+def _best_alternative_video(formats: list[dict],
+                            failed_id: str) -> dict | None:
+    """Best alternative video format: the highest-quality video
+    (by height; unknown height sorts last) whose id differs
+    from failed_id, else None. Used when the provider cannot
+    serve the selected file — the fallback is always the best
+    remaining video, never a lower one picked at random."""
+    best = None
+    for f in formats:
+        if f["type"] != "video" or f["id"] == failed_id:
+            continue
+        if best is None or (f.get("height") or 0) > (best.get("height") or 0):
+            best = f
+    return best
 
-    Re-resolves the source URL FIRST, every time: provider
-    media URLs are tokenized and may expire, so a URL from an
-    earlier extract must never be reused. The matching format
-    is picked from the fresh result.
 
-    Fallback rule (documented, deterministic): the aliases
-    "best"/"omega-best" download the best available video and
-    "audio"/"omega-audio" download the audio track. A specific
-    "omega-<quality>" id downloads that exact quality when it
-    is still present; when it is gone on re-resolve, the best
-    available video is downloaded instead (logged) and the
-    caller can detect the substitution by comparing the
-    requested id to the returned actual format's id (see
-    quality_note). An audio request with no audio available
-    returns an error — video is never substituted for audio.
-    When no video is available at all, an error is returned.
+class _FormatUnavailable(ExtractionError):
+    """Internal: the provider answered 422, 404, or 410 for a
+    media file — that quality is not servable, not a transient
+    failure. Carries the HTTP status so the caller can log the
+    substitution; the user-facing message stays generic."""
+    def __init__(self, status: int):
+        super().__init__("The download failed. Try again.",
+                         code="FORMAT_UNAVAILABLE")
+        self.status = status
+
+
+async def _fetch_format(source_url: str, fmt: dict, dest_path: str,
+                        short: str) -> tuple[str, dict | None]:
+    """Fetch one provider format's media URL to a file.
 
     The provider media URL is validated by
     _validate_provider_url before any fetch (SSRF guard).
-
     `dest_path` may omit the extension — the format's
     extension is appended and the ACTUAL path is returned.
     The file is streamed (never loaded whole into memory),
     aborted over the KRYPT_MAX_DOWNLOAD_MB cap, verified
     non-empty (and, for MP4-family containers, checked for an
     ftyp box near the start), and the partial file is removed
-    on any failure. Raises ExtractionError on any failure.
-    Returns (actual_file_path, actual_format) where
-    actual_format is the public-safe format dict that was
-    ACTUALLY downloaded (id, label, ext, type, quality,
-    filesize, ... — no provider_url), or (path, None) only
-    when no format info exists (should not happen).
+    on any failure. Raises _FormatUnavailable when the provider
+    answers 422/404/410 (that file is not servable), and
+    ExtractionError on any other failure. Returns
+    (actual_file_path, actual_format) where actual_format is
+    the public-safe format dict that was ACTUALLY downloaded
+    (id, label, ext, type, quality, filesize, ... — no
+    provider_url), or (path, None) only when no format info
+    exists (should not happen).
     """
-    result = await resolve(source_url)
-    if result is None:
-        raise ExtractionError(
-            "Could not read this link. Check the URL and try again.")
-    fmt = _pick_format(result["formats"], format_id)
-    if fmt is None:
-        raise ExtractionError(
-            "That quality is no longer available for this media. "
-            "Try another quality.")
     provider_url = fmt["provider_url"]
     _validate_provider_url(provider_url)
-    short = source_url if len(source_url) <= 150 else source_url[:147] + "..."
     logger.info(
         "omegatech download: provider_url=%s format=%s (%s) url=%s",
         _short_url(provider_url), fmt["id"], fmt["label"], short)
@@ -773,6 +774,11 @@ async def download_format(source_url: str, format_id: str,
             async with client.stream(
                     "GET", provider_url, timeout=_DOWNLOAD_TIMEOUT,
                     headers={"User-Agent": _USER_AGENT}) as resp:
+                if resp.status_code in (422, 404, 410):
+                    # The provider cannot serve this file at all
+                    # — not a transient failure. The caller may
+                    # fall back to another quality.
+                    raise _FormatUnavailable(resp.status_code)
                 if resp.status_code != 200:
                     raise ExtractionError(
                         "The download failed. Try again.")
@@ -829,6 +835,82 @@ async def download_format(source_url: str, format_id: str,
     logger.info("omegatech download ok: format=%s bytes=%d url=%s",
                 fmt["id"], written, short)
     return str(dest), public_format(fmt)
+
+
+async def download_format(source_url: str, format_id: str,
+                          dest_path: str) -> tuple[str, dict | None]:
+    """Download one OmegaTech format to a file.
+
+    Re-resolves the source URL FIRST, every time: provider
+    media URLs are tokenized and may expire, so a URL from an
+    earlier extract must never be reused. The matching format
+    is picked from the fresh result.
+
+    Fallback rule (documented, deterministic): the aliases
+    "best"/"omega-best" download the best available video and
+    "audio"/"omega-audio" download the audio track. A specific
+    "omega-<quality>" id downloads that exact quality when it
+    is still present; when it is gone on re-resolve, the best
+    available video is downloaded instead (logged) and the
+    caller can detect the substitution by comparing the
+    requested id to the returned actual format's id (see
+    quality_note). An audio request with no audio available
+    returns an error — video is never substituted for audio.
+    When no video is available at all, an error is returned.
+
+    File-fetch fallback: when the provider answers 422, 404,
+    or 410 for the selected video format's media URL, that
+    quality is treated as unavailable (the file is not
+    servable, not a transient failure) and the best
+    alternative video format from the SAME fresh resolve is
+    downloaded instead — once only, never looping through all
+    formats and never retrying the same format. The returned
+    actual format describes the alternative, so the caller
+    reports the substitution (see quality_note). If the
+    alternative also fails, or there is no alternative video,
+    the ORIGINAL error is raised (the fallback's error is
+    never surfaced). Audio requests never fall back to video.
+    5xx, timeouts, and network errors do not trigger this
+    fallback — they fail as before.
+
+    `dest_path` may omit the extension — the format's
+    extension is appended and the ACTUAL path is returned.
+    Raises ExtractionError on any failure. Returns
+    (actual_file_path, actual_format) where actual_format is
+    the public-safe format dict that was ACTUALLY downloaded
+    (id, label, ext, type, quality, filesize, ... — no
+    provider_url), or (path, None) only when no format info
+    exists (should not happen).
+    """
+    result = await resolve(source_url)
+    if result is None:
+        raise ExtractionError(
+            "Could not read this link. Check the URL and try again.")
+    fmt = _pick_format(result["formats"], format_id)
+    if fmt is None:
+        raise ExtractionError(
+            "That quality is no longer available for this media. "
+            "Try another quality.")
+    short = source_url if len(source_url) <= 150 else source_url[:147] + "..."
+    try:
+        return await _fetch_format(source_url, fmt, dest_path, short)
+    except _FormatUnavailable as exc:
+        # The provider cannot serve the selected file: try the
+        # best alternative video once. Anything else (audio,
+        # image, no alternative) keeps the original error.
+        if fmt["type"] != "video":
+            raise
+        alt = _best_alternative_video(result["formats"], fmt["id"])
+        if alt is None:
+            raise
+        logger.warning(
+            "omegatech download: format %s unavailable (status %s) — "
+            "falling back to %s url=%s",
+            fmt["id"], exc.status, alt["id"], short)
+        try:
+            return await _fetch_format(source_url, alt, dest_path, short)
+        except Exception:
+            raise exc
 
 
 def _remove_partial(path: Path) -> None:
