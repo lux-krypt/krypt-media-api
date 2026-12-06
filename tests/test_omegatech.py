@@ -466,10 +466,10 @@ def _omega_result():
 
 
 def test_extract_falls_back_to_omegatech(monkeypatch):
-    """Native extraction fails -> the extract response is the
-    OmegaTech result, with provider "omegatech", a /api/media/
-    downloadUrl per format, and NO provider URL anywhere in
-    the response."""
+    """Native extraction fails on a native-first platform
+    (Instagram) -> the extract response is the OmegaTech result,
+    with provider "omegatech", a /api/media/ downloadUrl per
+    format, and NO provider URL anywhere in the response."""
     import krypt.app
     import krypt.omegatech as ot
 
@@ -481,13 +481,13 @@ def test_extract_falls_back_to_omegatech(monkeypatch):
 
     monkeypatch.setattr(krypt.app, "extract_info", _failing_native)
     monkeypatch.setattr(ot, "resolve", _fake_resolve)
-    r = _client().post("/api/extract", json={"url": YOUTUBE_SHORTS})
+    r = _client().post(
+        "/api/extract",
+        json={"url": "https://www.instagram.com/reel/DXnnbbxk_hO/"})
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["provider"] == "omegatech"
-    assert d["platform"] == "youtube" and d["platformLabel"] == "YouTube"
-    assert d["title"].startswith("Ranking the funniest")
-    assert d["uploader"] == "Ranksify" and d["duration"] == 55
+    assert d["platform"] == "instagram" and d["platformLabel"] == "Instagram"
     assert d["mediaType"] == "video"
     formats = d["items"][0]["formats"]
     assert {f["id"] for f in formats} == {"omega-1080p", "omega-audio"}
@@ -499,9 +499,113 @@ def test_extract_falls_back_to_omegatech(monkeypatch):
     assert "token=" not in r.text
 
 
+def test_extract_omegatech_first_for_youtube(monkeypatch):
+    """YouTube is omegatech-first: a working resolve returns
+    provider "omegatech" and native extraction is never called
+    (no 25 s native hang before the 1.25 s resolve)."""
+    import krypt.app
+    import krypt.omegatech as ot
+
+    native_calls = []
+
+    async def _recording_native(url):
+        native_calls.append(url)
+        from tests.test_unit import FAKE_VIDEO_INFO
+        return FAKE_VIDEO_INFO
+
+    async def _fake_resolve(url, timeout=60.0):
+        return _omega_result()
+
+    monkeypatch.setattr(krypt.app, "extract_info", _recording_native)
+    monkeypatch.setattr(ot, "resolve", _fake_resolve)
+    r = _client().post("/api/extract", json={"url": YOUTUBE_SHORTS})
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "omegatech"
+    assert native_calls == [], \
+        "native must not be called when omegatech works first"
+
+
+def test_extract_youtube_falls_back_to_native(monkeypatch):
+    """YouTube with a failing resolve falls back to native and
+    returns provider "native" — the other provider is always
+    tried, only the order changed."""
+    import krypt.app
+    import krypt.omegatech as ot
+    from tests.test_unit import FAKE_VIDEO_INFO
+
+    async def _working_native(url):
+        return FAKE_VIDEO_INFO
+
+    async def _failing_resolve(url, timeout=60.0):
+        return None
+
+    monkeypatch.setattr(krypt.app, "extract_info", _working_native)
+    monkeypatch.setattr(ot, "resolve", _failing_resolve)
+    r = _client().post("/api/extract", json={"url": YOUTUBE_SHORTS})
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "native"
+
+
+def test_extract_omegatech_first_timeout_falls_back_fast(monkeypatch):
+    """The OmegaTech-first resolve is bounded at 20 s: a resolve
+    that hangs is abandoned promptly and native is tried. (The
+    timeout is patched small here so the test runs in ~1 s.)"""
+    import krypt.app
+    import krypt.omegatech as ot
+    from tests.test_unit import FAKE_VIDEO_INFO
+
+    async def _hanging_resolve(url, timeout=60.0):
+        await asyncio.sleep(30)
+
+    async def _working_native(url):
+        return FAKE_VIDEO_INFO
+
+    monkeypatch.setattr(krypt.app, "extract_info", _working_native)
+    monkeypatch.setattr(ot, "resolve", _hanging_resolve)
+    monkeypatch.setattr(krypt.app, "_OMEGATECH_FIRST_TIMEOUT_S", 0.2)
+    started = time.monotonic()
+    r = _client().post("/api/extract", json={"url": YOUTUBE_SHORTS})
+    elapsed = time.monotonic() - started
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "native"
+    assert elapsed < 10, f"fallback took {elapsed:.1f}s"
+
+
+def test_extract_caches_native_urls_without_leaking(monkeypatch):
+    """A native extract caches the formats' direct URLs
+    server-side for the job flow — and the response still
+    contains no direct media URL."""
+    import krypt.app
+    import krypt.downloader as dl
+    from tests.test_unit import FAKE_VIDEO_INFO
+
+    dl._native_urls.clear()
+    info = dict(FAKE_VIDEO_INFO)
+    info["formats"] = [
+        {**f, "url": f"https://cdn.example.com/{f['format_id']}.mp4"}
+        for f in FAKE_VIDEO_INFO["formats"]
+    ]
+    info["formats"][3] = {**info["formats"][3],
+                          "url": "https://cdn.example.com/140.m4a"}
+
+    async def _working_native(url):
+        return info
+
+    monkeypatch.setattr(krypt.app, "extract_info", _working_native)
+    url = "https://www.instagram.com/reel/DXnnbbxk_hO/"
+    r = _client().post("/api/extract", json={"url": url})
+    assert r.status_code == 200, r.text
+    assert r.json()["provider"] == "native"
+    assert "cdn.example.com" not in r.text
+    assert dl._native_url_get(url, "22") is not None
+    assert dl._native_url_get(url, "audio") is not None
+    dl._native_urls.clear()
+
+
 def test_extract_native_preferred_when_it_works(monkeypatch):
-    """Native extraction succeeding -> provider "native" and
-    the OmegaTech resolver is never called."""
+    """Native extraction succeeding on a native-first platform
+    (Instagram) -> provider "native" and the OmegaTech resolver
+    is never called."""
     import krypt.app
     import krypt.omegatech as ot
     from tests.test_unit import FAKE_VIDEO_INFO
@@ -519,7 +623,7 @@ def test_extract_native_preferred_when_it_works(monkeypatch):
     monkeypatch.setattr(ot, "resolve", _recording_resolve)
     r = _client().post(
         "/api/extract",
-        json={"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"})
+        json={"url": "https://www.instagram.com/reel/DXnnbbxk_hO/"})
     assert r.status_code == 200, r.text
     assert r.json()["provider"] == "native"
     assert calls == [], "omegatech must not be called when native works"
