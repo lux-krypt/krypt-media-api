@@ -11,6 +11,7 @@ from this suite.
 
 import asyncio
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -173,10 +174,11 @@ def test_universal_youtube_shape():
     assert out["author"] == "Ranksify"
     assert out["duration"] == 55
     by_id = {f["id"]: f for f in out["formats"]}
-    assert set(by_id) == {"omega-best", "omega-audio"}
-    best = by_id["omega-best"]
+    assert set(by_id) == {"omega-1080p", "omega-audio"}
+    best = by_id["omega-1080p"]
     assert best["type"] == "video" and best["ext"] == "mp4"
     assert best["label"] == "1080p" and best["height"] == 1080
+    assert best["quality"] == "1080"
     assert best["filesize"] == 14800000  # string size coerced to int
     assert best["filesizeLabel"] == "14.1 MB"
     assert best["provider_url"].startswith("https://ytdownloader.tech/")
@@ -253,14 +255,15 @@ def test_alt_x_qualities():
     assert out is not None
     assert out["engine"] == "alt" and out["platform"] == "Twitter"
     by_id = {f["id"]: f for f in out["formats"]}
-    assert set(by_id) == {"omega-best", "omega-HD-720x1280",
+    assert set(by_id) == {"omega-HD-720x1280",
                           "omega-SD-480x852", "omega-audio"}
-    best = by_id["omega-best"]
+    # The best video is the first (highest-quality) entry, not
+    # a separate generic id.
+    assert out["formats"][0]["id"] == "omega-HD-720x1280"
+    best = by_id["omega-HD-720x1280"]
     assert best["type"] == "video" and best["ext"] == "mp4"
     assert best["width"] == 720 and best["height"] == 1280
     assert best["filesize"] == 2000000
-    hd = by_id["omega-HD-720x1280"]
-    assert hd["provider_url"] == best["provider_url"]
     sd = by_id["omega-SD-480x852"]
     assert sd["width"] == 480 and sd["height"] == 852
     assert sd["filesize"] == 900000
@@ -384,11 +387,31 @@ def test_resolve_image_only_kept_when_alt_fails(monkeypatch):
 # ---------------------------------------------------------------------------
 
 async def _fake_omega_download(source_url, format_id, dest_path):
+    """Fake omegatech.download_format: writes a fake MP4 and
+    returns (path, actual_format), mirroring the real return.
+    The actual format id matches the requested omega- id (no
+    substitution), or "omega-1080p" for the generic "best"."""
     dest = Path(dest_path)
     if not dest.suffix:
         dest = dest.with_suffix(".mp4")
     dest.write_bytes(FAKE_MP4)
-    return str(dest)
+    if format_id in ("audio", "omega-audio"):
+        actual = {"id": "omega-audio", "label": "Audio (128 kbps)",
+                  "ext": "m4a", "type": "audio", "quality": "128",
+                  "width": None, "height": None,
+                  "filesize": len(FAKE_MP4), "filesizeLabel": None}
+    elif format_id.startswith("omega-"):
+        actual = {"id": format_id, "label": format_id[len("omega-"):],
+                  "ext": "mp4", "type": "video",
+                  "quality": format_id[len("omega-"):],
+                  "width": None, "height": 1080,
+                  "filesize": len(FAKE_MP4), "filesizeLabel": None}
+    else:
+        actual = {"id": "omega-1080p", "label": "1080p",
+                  "ext": "mp4", "type": "video", "quality": "1080",
+                  "width": None, "height": 1080,
+                  "filesize": len(FAKE_MP4), "filesizeLabel": None}
+    return str(dest), actual
 
 
 def test_download_format_picks_exact_quality(monkeypatch, tmp_path):
@@ -401,13 +424,16 @@ def test_download_format_picks_exact_quality(monkeypatch, tmp_path):
     out = _normalize_alt(ALT_X["data"])
     assert _pick_format(out["formats"], "omega-SD-480x852")["label"] == \
         "SD 480x852"
-    # "best" is the highest quality, labelled "Best quality";
-    # the quality label lives on the omega- entry.
-    assert _pick_format(out["formats"], "best")["label"] == "Best quality"
+    # "best" is the highest quality (the first video entry).
+    assert _pick_format(out["formats"], "best")["id"] == \
+        "omega-HD-720x1280"
     assert _pick_format(out["formats"], "best")["height"] == 1280
+    assert _pick_format(out["formats"], "omega-best")["id"] == \
+        "omega-HD-720x1280"
     assert _pick_format(out["formats"], "audio")["type"] == "audio"
     # Unknown id falls back to the best video.
-    assert _pick_format(out["formats"], "137")["id"] == "omega-best"
+    assert _pick_format(out["formats"], "137")["id"] == \
+        "omega-HD-720x1280"
     # "audio" with no audio available returns None.
     video_only = [f for f in out["formats"] if f["type"] == "video"]
     assert _pick_format(video_only, "audio") is None
@@ -464,7 +490,7 @@ def test_extract_falls_back_to_omegatech(monkeypatch):
     assert d["uploader"] == "Ranksify" and d["duration"] == 55
     assert d["mediaType"] == "video"
     formats = d["items"][0]["formats"]
-    assert {f["id"] for f in formats} == {"omega-best", "omega-audio"}
+    assert {f["id"] for f in formats} == {"omega-1080p", "omega-audio"}
     for f in formats:
         assert f["downloadUrl"].startswith("/api/media/")
         assert len(f["downloadUrl"].split("/")[-1]) == 32
@@ -593,7 +619,7 @@ def test_download_falls_back_to_omegatech(monkeypatch):
 
     monkeypatch.setattr("krypt.downloader._run_ytdlp_cli", _failing_cli)
     monkeypatch.setattr(ot, "download_format", _fake_omega_download)
-    path, filename, mime, size = asyncio.run(download_media(
+    path, filename, mime, size, actual = asyncio.run(download_media(
         YOUTUBE_SHORTS, "best"))
     try:
         assert path.exists()
@@ -620,7 +646,7 @@ def test_download_omega_id_skips_native(monkeypatch):
 
     monkeypatch.setattr("krypt.downloader._run_ytdlp_cli", _must_not_run)
     monkeypatch.setattr(ot, "download_format", _fake_omega_download)
-    path, filename, mime, size = asyncio.run(download_media(
+    path, filename, mime, size, actual = asyncio.run(download_media(
         YOUTUBE_SHORTS, "omega-1080p"))
     try:
         assert path.exists() and size == len(FAKE_MP4)
@@ -677,7 +703,7 @@ def test_download_native_hang_falls_back_to_omegatech(monkeypatch):
     import time
 
     started = time.monotonic()
-    path, filename, mime, size = asyncio.run(
+    path, filename, mime, size, actual = asyncio.run(
         download_media(YOUTUBE_SHORTS, "best"))
     elapsed = time.monotonic() - started
     try:
@@ -690,3 +716,378 @@ def test_download_native_hang_falls_back_to_omegatech(monkeypatch):
         from krypt.downloader import cleanup_file
 
         cleanup_file(path)
+
+
+# ---------------------------------------------------------------------------
+# Fix 2 — quality consistency
+# ---------------------------------------------------------------------------
+
+def test_pick_format_exact_vs_fallback_and_substitution_note():
+    """_pick_format: an exact omega-<quality> id returns that
+    format (no substitution); a missing quality falls back to
+    the best video and quality_note() reports it; an audio
+    request with no audio returns None (never video)."""
+    from krypt.omegatech import _pick_format, quality_note
+
+    out = _normalize_alt(ALT_X["data"])
+    formats = out["formats"]
+    # Exact match: no substitution.
+    sd = _pick_format(formats, "omega-SD-480x852")
+    assert sd is not None and sd["id"] == "omega-SD-480x852"
+    assert quality_note("omega-SD-480x852", sd) is None
+    # Missing quality: falls back to best video, note reports it.
+    gone = _pick_format(formats, "omega-1080p")
+    assert gone is not None and gone["id"] == "omega-HD-720x1280"
+    note = quality_note("omega-1080p", gone)
+    assert note is not None
+    assert "1080p" in note and "HD 720x1280" in note
+    # Aliases: best/omega-best -> best video, no note.
+    assert quality_note("best", _pick_format(formats, "best")) is None
+    assert quality_note("omega-best",
+                        _pick_format(formats, "omega-best")) is None
+    # Audio alias: no note when audio is present.
+    assert quality_note("omega-audio",
+                        _pick_format(formats, "omega-audio")) is None
+    # Audio request with no audio -> None (never video).
+    video_only = [f for f in formats if f["type"] == "video"]
+    assert _pick_format(video_only, "omega-audio") is None
+    assert _pick_format(video_only, "audio") is None
+
+
+def test_download_format_returns_path_and_actual_format(monkeypatch,
+                                                        tmp_path):
+    """download_format returns (path, actual_format): the file
+    plus the public-safe format that was ACTUALLY downloaded.
+    The SSRF guard is exercised here too (the provider URL is
+    a normal https host)."""
+    import krypt.omegatech as ot
+
+    async def _fake_resolve(url, timeout=60.0):
+        return _omega_result()
+
+    class _FakeResp:
+        status_code = 200
+        headers = {"content-length": str(len(FAKE_MP4))}
+
+        async def aiter_bytes(self, n):
+            yield FAKE_MP4
+
+    class _FakeStream:
+        async def __aenter__(self):
+            return _FakeResp()
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakeClient:
+        def stream(self, *a, **k):
+            return _FakeStream()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    monkeypatch.setattr(ot, "resolve", _fake_resolve)
+    monkeypatch.setattr(ot, "_httpx_client", lambda: _FakeClient())
+    path, actual = asyncio.run(ot.download_format(
+        YOUTUBE_SHORTS, "omega-1080p", str(tmp_path / "media")))
+    assert Path(path).read_bytes() == FAKE_MP4
+    assert actual is not None
+    assert actual["id"] == "omega-1080p"
+    assert actual["label"] == "1080p" and actual["ext"] == "mp4"
+    assert actual["type"] == "video" and actual["quality"] == "1080"
+    assert "provider_url" not in actual
+
+
+def test_media_proxy_single_use_and_quality_headers(monkeypatch):
+    """A media token works exactly once: the first GET streams
+    the file (with X-Krypt-Format / X-Krypt-Quality headers),
+    the second GET with the same token gets 404."""
+    import krypt.app
+    import krypt.omegatech as ot
+    from krypt import config
+
+    monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
+    monkeypatch.setattr(ot, "download_format", _fake_omega_download)
+    token = krypt.app._issue_media_token(
+        YOUTUBE_SHORTS, "omega-1080p", "Ranking the funniest moments",
+        "mp4")
+    client = _client()
+    r = client.get(f"/api/media/{token}")
+    assert r.status_code == 200, r.text
+    assert r.content[4:8] == b"ftyp"
+    assert r.headers.get("x-krypt-format") == "omega-1080p"
+    assert r.headers.get("x-krypt-quality") == "1080p"
+    assert "x-krypt-quality-note" not in r.headers
+    # Second use of the same token: gone.
+    again = client.get(f"/api/media/{token}")
+    assert again.status_code == 404
+    assert again.json()["error"]["code"] == "MEDIA_NOT_FOUND"
+
+
+def test_media_proxy_quality_note_header_on_substitution(monkeypatch):
+    """When the requested quality is gone on re-resolve, the
+    proxy downloads the best available video AND reports the
+    substitution in X-Krypt-Quality-Note."""
+    import krypt.app
+    import krypt.omegatech as ot
+    from krypt import config
+
+    monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
+
+    async def _substituting_download(source_url, format_id, dest_path):
+        # The requested omega-1080p is gone; the provider's
+        # best is now 360p. Return that (with its own id).
+        dest = Path(dest_path)
+        if not dest.suffix:
+            dest = dest.with_suffix(".mp4")
+        dest.write_bytes(FAKE_MP4)
+        actual = {"id": "omega-360p", "label": "360p", "ext": "mp4",
+                  "type": "video", "quality": "360",
+                  "width": None, "height": 360,
+                  "filesize": len(FAKE_MP4), "filesizeLabel": None}
+        return str(dest), actual
+
+    monkeypatch.setattr(ot, "download_format", _substituting_download)
+    token = krypt.app._issue_media_token(
+        YOUTUBE_SHORTS, "omega-1080p", "Ranking the funniest moments",
+        "mp4")
+    r = _client().get(f"/api/media/{token}")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("x-krypt-format") == "omega-360p"
+    assert r.headers.get("x-krypt-quality") == "360p"
+    note = r.headers.get("x-krypt-quality-note", "")
+    assert "1080p" in note and "360p" in note
+
+
+def test_media_proxy_range_request(monkeypatch):
+    """GET /api/media/<token> with a Range header returns 206
+    + Content-Range (Starlette FileResponse Range support)."""
+    import krypt.app
+    import krypt.omegatech as ot
+    from krypt import config
+
+    monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
+    monkeypatch.setattr(ot, "download_format", _fake_omega_download)
+    token = krypt.app._issue_media_token(
+        YOUTUBE_SHORTS, "omega-1080p", "Ranking the funniest moments",
+        "mp4")
+    r = _client().get(f"/api/media/{token}",
+                      headers={"Range": "bytes=0-99"})
+    assert r.status_code == 206, r.text
+    assert r.headers.get("content-range", "").startswith("bytes 0-99/")
+    assert len(r.content) == 100
+
+
+def test_media_proxy_rate_limited(monkeypatch):
+    """Rapid repeated proxy hits (invalid tokens) hit the
+    download rate limit: after the per-minute allowance the
+    proxy answers 429 instead of 404 (the rate check runs
+    before the token lookup, so brute force is throttled)."""
+    import krypt.app
+    from krypt import config
+
+    monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
+    monkeypatch.setattr(config, "KRYPT_RATE_LIMIT_DOWNLOAD_PER_MIN", 5)
+    client = _client()
+    statuses = [client.get("/api/media/" + "0" * 32).status_code
+                for _ in range(7)]
+    assert statuses[:5] == [404] * 5
+    assert 429 in statuses[5:], statuses
+
+
+def test_job_status_reports_actual_quality(monkeypatch):
+    """A job created with omega-1080p whose download falls
+    back to 360p reports requestedFormatId, downloadedFormat,
+    and qualityNote in GET /api/jobs/{id}."""
+    import time
+
+    import krypt.app
+    import krypt.omegatech as ot
+    from krypt import config
+    from krypt.downloader import download_media
+
+    monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
+
+    async def _substituting_media(url, format_id, title_hint="",
+                                  on_progress=None):
+        # Pretend the provider's best is now 360p.
+        tmp = Path(tempfile.mkdtemp(prefix="krypt-dl-"))
+        path = tmp / "media.mp4"
+        path.write_bytes(FAKE_MP4)
+        actual = {"id": "omega-360p", "label": "360p", "ext": "mp4",
+                  "type": "video", "quality": "360",
+                  "width": None, "height": 360,
+                  "filesize": len(FAKE_MP4), "filesizeLabel": None}
+        return path, "media.mp4", "video/mp4", len(FAKE_MP4), actual
+
+    monkeypatch.setattr(krypt.app, "download_media", _substituting_media)
+    client = _client()
+    r = client.post("/api/jobs", json={
+        "url": YOUTUBE_SHORTS, "formatId": "omega-1080p", "title": ""})
+    assert r.status_code == 202, r.text
+    job_id = r.json()["jobId"]
+    status = None
+    for _ in range(50):
+        time.sleep(0.1)
+        s = client.get(f"/api/jobs/{job_id}")
+        status = s.json()
+        if status.get("status") in ("done", "error"):
+            break
+    assert status is not None and status["status"] == "done", status
+    assert status["requestedFormatId"] == "omega-1080p"
+    assert status["downloadedFormat"] is not None
+    assert status["downloadedFormat"]["id"] == "omega-360p"
+    assert status["downloadedFormat"]["label"] == "360p"
+    assert status.get("qualityNote") is not None
+    assert "1080p" in status["qualityNote"]
+    assert "360p" in status["qualityNote"]
+
+
+# ---------------------------------------------------------------------------
+# Fix 3 — security audit (SSRF guard, no-leak, mime)
+# ---------------------------------------------------------------------------
+
+def test_ssrf_guard_rejects_internal_provider_urls():
+    """_validate_provider_url refuses loopback / private /
+    link-local / reserved IP literals, localhost, private
+    suffixes, and non-http(s) schemes — before any fetch."""
+    import pytest
+
+    from krypt.extractor import ExtractionError
+    from krypt.omegatech import _validate_provider_url
+
+    bad = [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://169.254.169.254/",
+        "http://localhost:8000/x.mp4",
+        "http://localhost/x.mp4",
+        "http://127.0.0.1/x.mp4",
+        "http://10.0.0.5/x.mp4",
+        "http://172.16.0.1/x.mp4",
+        "http://192.168.1.1/x.mp4",
+        "http://[::1]/x.mp4",
+        "http://[fe80::1]/x.mp4",
+        "http://example.local/x.mp4",
+        "http://foo.internal/x.mp4",
+        "http://bar.lan/x.mp4",
+        "ftp://example.com/x.mp4",
+        "file:///etc/passwd",
+        "https://",
+    ]
+    for url in bad:
+        with pytest.raises(ExtractionError):
+            _validate_provider_url(url)
+    # Real provider hosts pass.
+    _validate_provider_url(
+        "https://ytdownloader.tech/api/file?token=<redacted>")
+    _validate_provider_url("https://video.twimg.com/abc/HD.mp4")
+    _validate_provider_url(
+        "https://v16m.tiktokcdn-us.com/abc/video.mp4?a=1")
+
+
+def test_download_format_refuses_ssrf_provider_url(monkeypatch, tmp_path):
+    """download_format never fetches a provider URL pointing
+    at an internal address: the SSRF guard raises before the
+    HTTP client is built."""
+    import krypt.omegatech as ot
+
+    async def _evil_resolve(url, timeout=60.0):
+        return {
+            "provider": "omegatech", "engine": "universal",
+            "platform": "YouTube", "title": "Evil", "author": None,
+            "thumbnail": None, "duration": None,
+            "formats": [{
+                "id": "omega-1080p", "label": "1080p", "ext": "mp4",
+                "type": "video", "quality": "1080",
+                "width": None, "height": 1080, "filesize": None,
+                "filesizeLabel": None,
+                "provider_url":
+                    "http://169.254.169.254/latest/meta-data/",
+            }],
+        }
+
+    def _must_not_build():
+        raise AssertionError("HTTP client must not be built for SSRF")
+
+    monkeypatch.setattr(ot, "resolve", _evil_resolve)
+    monkeypatch.setattr(ot, "_httpx_client", _must_not_build)
+    with pytest.raises(ExtractionError):
+        asyncio.run(ot.download_format(
+            YOUTUBE_SHORTS, "omega-1080p", str(tmp_path / "media")))
+
+
+def test_extract_response_has_no_provider_internals(monkeypatch):
+    """The extract JSON contains no provider_url, no token=,
+    no omegatech.app host, and no ytdownloader host."""
+    import krypt.app
+    import krypt.omegatech as ot
+
+    async def _failing_native(url):
+        raise ExtractionError("Could not read this link.")
+
+    async def _fake_resolve(url, timeout=60.0):
+        return _omega_result()
+
+    monkeypatch.setattr(krypt.app, "extract_info", _failing_native)
+    monkeypatch.setattr(ot, "resolve", _fake_resolve)
+    r = _client().post("/api/extract", json={"url": YOUTUBE_SHORTS})
+    assert r.status_code == 200, r.text
+    assert "provider_url" not in r.text
+    assert "token=" not in r.text
+    assert "omegatech.app" not in r.text
+    assert "ytdownloader.tech" not in r.text
+    assert "ytsdownloader.com" not in r.text
+
+
+def test_mime_map_covers_served_extensions():
+    """mime_for_ext: audio is audio/mp4 (not
+    application/octet-stream), video/image types are exact,
+    unknown extensions fall back to octet-stream."""
+    from krypt.downloader import mime_for_ext
+
+    assert mime_for_ext("mp4") == "video/mp4"
+    assert mime_for_ext("m4a") == "audio/mp4"
+    assert mime_for_ext("mp3") == "audio/mpeg"
+    assert mime_for_ext("webm") == "video/webm"
+    assert mime_for_ext("mkv") == "video/x-matroska"
+    assert mime_for_ext("mov") == "video/quicktime"
+    assert mime_for_ext("jpg") == "image/jpeg"
+    assert mime_for_ext("jpeg") == "image/jpeg"
+    assert mime_for_ext("png") == "image/png"
+    assert mime_for_ext("gif") == "image/gif"
+    assert mime_for_ext("webp") == "image/webp"
+    assert mime_for_ext("xyz") == "application/octet-stream"
+    assert mime_for_ext(".m4a") == "audio/mp4"
+
+
+def test_proxy_audio_uses_audio_mime(monkeypatch):
+    """A proxied m4a comes back as audio/mp4 (the old
+    mimetypes.guess_type returned None -> octet-stream)."""
+    import krypt.app
+    import krypt.omegatech as ot
+    from krypt import config
+
+    monkeypatch.setattr(config, "KRYPT_MIN_FREE_MB", 100)
+
+    async def _fake_audio(source_url, format_id, dest_path):
+        dest = Path(dest_path)
+        if not dest.suffix:
+            dest = dest.with_suffix(".m4a")
+        dest.write_bytes(FAKE_MP4)
+        actual = {"id": "omega-audio", "label": "Audio (128 kbps)",
+                  "ext": "m4a", "type": "audio", "quality": "128",
+                  "width": None, "height": None,
+                  "filesize": len(FAKE_MP4), "filesizeLabel": None}
+        return str(dest), actual
+
+    monkeypatch.setattr(ot, "download_format", _fake_audio)
+    token = krypt.app._issue_media_token(
+        YOUTUBE_SHORTS, "omega-audio", "Ranking the funniest moments",
+        "m4a")
+    r = _client().get(f"/api/media/{token}")
+    assert r.status_code == 200, r.text
+    assert r.headers.get("content-type", "").startswith("audio/mp4")
+    assert r.headers.get("x-krypt-format") == "omega-audio"
