@@ -852,3 +852,31 @@ def test_downloader_rejects_unvalidated_url_and_bad_format():
     with pytest.raises(ExtractionError) as excinfo:
         asyncio.run(download_media("https://example.com/video/1", "best"))
     assert excinfo.value.code == "UNSUPPORTED_PLATFORM"
+
+
+def test_youtube_native_chain_is_two_attempts(monkeypatch):
+    """YouTube native extraction tries exactly two clients —
+    ("web,android,ios", 15s) then ("android", 10s) — for a
+    25s native budget, so a hanging native chain hands off to
+    the OmegaTech fallback quickly instead of burning the
+    full 90s on eight clients that never succeed on Render.
+    Non-YouTube platforms still get a single attempt with
+    the full budget (tested implicitly by the live suite)."""
+    import asyncio
+
+    import pytest
+
+    import krypt.extractor as ex
+    from krypt.extractor import ExtractionError, extract_info
+
+    calls = []
+
+    async def _failing_once(url, clients, timeout, impersonate=None):
+        calls.append((clients, timeout))
+        raise ExtractionError("Could not read this link.")
+
+    monkeypatch.setattr(ex, "_extract_once", _failing_once)
+    with pytest.raises(ExtractionError):
+        asyncio.run(extract_info(
+            "https://www.youtube.com/watch?v=jNQXAC9IVRw"))
+    assert calls == [("web,android,ios", 15.0), ("android", 10.0)]
