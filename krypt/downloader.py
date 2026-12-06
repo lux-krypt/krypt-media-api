@@ -27,13 +27,15 @@ Limits (honest, documented in README.md):
 from __future__ import annotations
 
 import asyncio
+import logging
 import mimetypes
 import os
 import re
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
-from . import config
+from . import config, omegatech
 from .extractor import (
     ExtractionError,
     _base_cli_args,
@@ -44,8 +46,22 @@ from .extractor import (
 )
 from .tempstore import register_temp_dir, unregister_temp_dir
 
+logger = logging.getLogger(__name__)
+
 MAX_BYTES = config.MAX_BYTES
 DOWNLOAD_TIMEOUT = config.KRYPT_DOWNLOAD_TIMEOUT_S  # seconds, worker deployments
+
+# Native-download stuck threshold (seconds). A native download
+# reports progress (yt-dlp "[download] …%" lines) as soon as the
+# file starts arriving; extraction is metadata and takes seconds
+# when it works. If NO progress has been seen after this long,
+# the native attempt is hung in extraction (e.g. YouTube from
+# Render's datacenter IP) — abandon it and fall back to
+# OmegaTech instead of burning the caller's whole 600 s budget
+# on a download that will never start. Once progress HAS been
+# seen the download is genuinely running, so it is waited out
+# (the caller still bounds it at KRYPT_DOWNLOAD_TIMEOUT_S).
+_NATIVE_STUCK_S = 120.0
 
 # The reference format fallback chain from the user's Termux script
 # (download_video), verbatim and in order. Each string is tried
@@ -222,32 +238,16 @@ def _newest_file(tmpdir: Path) -> Path | None:
     return max(files, key=lambda p: p.stat().st_mtime)
 
 
-async def download_media(
+async def _download_native(
     url: str,
     format_id: str,
     title_hint: str = "",
     on_progress=None,
 ) -> tuple[Path, str, str, int]:
-    """Download one format to a temp file.
-
-    The bot's `download_video()` shape, as an async subprocess:
-    `yt-dlp -f <fmt> --merge-output-format mp4 --no-playlist
-    --no-warnings -o <tmpdir>/%(title).80s-%(id)s.%(ext)s <url>`,
-    trying the format chain from build_format_chain() in order
-    until one returns exit code 0 AND produces a file, then
-    returning the newest file in the temp dir (by mtime).
-
-    on_progress (optional) is a progress-hook callable, called
-    with a hook dict for each progress update — used by
-    background jobs to report percent complete. It receives the
-    same dict shape the yt-dlp library used.
-
-    Returns (path, filename, mime_type, size_bytes). The caller
-    owns cleanup: delete the file (and its temp dir) after serving
-    it. The temp dir is registered with the janitor as a backstop;
-    on ANY exception the dir is removed here before re-raising,
-    so a failed or interrupted download never leaves a temp dir.
-    """
+    """The native yt-dlp download (the bot's `download_video()`
+    shape, as an async subprocess). See download_media() for the
+    full contract — this is the native attempt only; the
+    OmegaTech fallback lives in download_media()."""
     from .platforms import detect_platform, rewrite_url
 
     # Defence in depth: the API layer validates the URL against
@@ -333,6 +333,159 @@ async def download_media(
         _cleanup_dir(tmpdir)
         unregister_temp_dir(tmpdir)
         raise
+
+
+async def _download_via_omegatech(
+    url: str,
+    format_id: str,
+    title_hint: str = "",
+    on_progress=None,
+) -> tuple[Path, str, str, int]:
+    """Download one format through the OmegaTech fallback
+    provider (omegatech.download_format re-resolves the source
+    URL for a fresh provider token, then streams the file).
+    Same return contract as _download_native: (path, filename,
+    mime_type, size_bytes). The caller owns cleanup; on ANY
+    exception the temp dir is removed here before re-raising."""
+    tmpdir = Path(tempfile.mkdtemp(prefix="krypt-dl-"))
+    register_temp_dir(tmpdir)
+    try:
+        actual = await omegatech.download_format(
+            url, format_id, str(tmpdir / "media"))
+        path = Path(actual)
+        size = path.stat().st_size
+        if size > MAX_BYTES:
+            raise ExtractionError(
+                "This file is too large to download through the server "
+                f"(over {MAX_BYTES // (1024 * 1024)} MB).",
+                code="TOO_LARGE",
+            )
+        if size == 0:
+            raise ExtractionError("The download produced an empty file.",
+                                  code="DOWNLOAD_EMPTY")
+        if on_progress is not None:
+            on_progress({"status": "finished"})
+        title = title_hint or path.stem or "krypt-media"
+        ext = path.suffix.lstrip(".") or "mp4"
+        filename = sanitize_filename(title, ext)
+        mime, _ = mimetypes.guess_type(filename)
+        return path, filename, mime or "application/octet-stream", size
+    except BaseException:
+        _cleanup_dir(tmpdir)
+        unregister_temp_dir(tmpdir)
+        raise
+
+
+async def download_media(
+    url: str,
+    format_id: str,
+    title_hint: str = "",
+    on_progress=None,
+) -> tuple[Path, str, str, int]:
+    """Download one format to a temp file.
+
+    Provider selection: native yt-dlp first, OmegaTech fallback
+    second. A format id starting with "omega-" names an
+    OmegaTech quality explicitly and goes straight to the
+    fallback (native has no such id). Any other id ("best",
+    "audio", or a concrete yt-dlp id) tries the native download
+    first; when native fails — or hangs in extraction with no
+    progress for _NATIVE_STUCK_S — the download is retried
+    through OmegaTech, which re-resolves the URL for a fresh
+    provider token. When both fail, the ORIGINAL native error
+    is raised (already a user-facing message; no provider
+    internals leak). The selected quality is honoured: the
+    fallback downloads the exact requested OmegaTech format,
+    falling back to the provider's best video only when that
+    exact quality is gone on re-resolve (logged in
+    omegatech.download_format).
+
+    Returns (path, filename, mime_type, size_bytes). The caller
+    owns cleanup: delete the file (and its temp dir) after
+    serving it. The temp dir is registered with the janitor as
+    a backstop; on ANY exception the dir is removed here before
+    re-raising, so a failed or interrupted download never
+    leaves a temp dir.
+    """
+    from .platforms import detect_platform, rewrite_url
+
+    # Defence in depth: the API layer validates the URL against
+    # the platform registry first, but this function must never
+    # hand yt-dlp an unvalidated URL even if called directly —
+    # yt-dlp would otherwise fetch any host the caller names.
+    if not FORMAT_ID_RE.match(format_id or ""):
+        raise ExtractionError("That quality option is not valid.",
+                              code="INVALID_FORMAT")
+    try:
+        platform = detect_platform(url)
+    except ValueError as exc:
+        raise ExtractionError("That link does not look valid.",
+                              code="INVALID_URL") from exc
+    if platform is None:
+        raise ExtractionError(
+            "That link is not from a supported platform.",
+            code="UNSUPPORTED_PLATFORM")
+    url = rewrite_url(platform["id"], url)
+
+    # An explicit OmegaTech quality never touches native.
+    if format_id.startswith("omega-"):
+        logger.info("download provider=omegatech url=%s format=%s "
+                    "(explicit omega id)", url[:150], format_id)
+        return await _download_via_omegatech(
+            url, format_id, title_hint, on_progress)
+
+    # Native first, with a stuck watchdog. The progress hook
+    # records whether yt-dlp has started downloading; extraction
+    # produces no progress lines, so "no progress for
+    # _NATIVE_STUCK_S" means the native attempt is hung.
+    state = {"saw_progress": False}
+
+    def _hook(d: dict) -> None:
+        state["saw_progress"] = True
+        if on_progress is not None:
+            on_progress(d)
+
+    task = asyncio.create_task(
+        _download_native(url, format_id, title_hint, _hook))
+    native_error: ExtractionError | None = None
+    try:
+        return await asyncio.wait_for(
+            asyncio.shield(task), timeout=_NATIVE_STUCK_S)
+    except asyncio.TimeoutError:
+        if state["saw_progress"]:
+            # Genuinely downloading — wait it out (the caller
+            # still bounds the whole download at
+            # KRYPT_DOWNLOAD_TIMEOUT_S).
+            try:
+                return await task
+            except ExtractionError as exc:
+                native_error = exc
+        else:
+            task.cancel()
+            with suppress(asyncio.CancelledError, ExtractionError):
+                await task
+            native_error = ExtractionError(
+                "The platform took too long to respond. Try again.",
+                code="EXTRACT_TIMEOUT")
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    except ExtractionError as exc:
+        native_error = exc
+
+    # Native failed or hung: fall back to OmegaTech.
+    logger.info(
+        "download provider=native url=%s format=%s outcome=failed "
+        "(%s) — falling back to omegatech",
+        url[:150], format_id,
+        native_error.code if native_error else "unknown")
+    try:
+        return await _download_via_omegatech(
+            url, format_id, title_hint, on_progress)
+    except ExtractionError:
+        # Both failed: the native error is the user-facing one
+        # (no provider internals).
+        raise native_error from None
 
 
 def cleanup_file(path: Path) -> None:

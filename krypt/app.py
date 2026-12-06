@@ -26,9 +26,22 @@ Python environment runs `uvicorn krypt.app:app --host 0.0.0.0
   GET  /api/download          — ?url=&formatId=&title=&mode=download|preview
                                  streams the chosen format synchronously;
                                  temp file deleted after the response
+  GET  /api/media/{token}     — serves one OmegaTech fallback format
+                                 through this API's own domain (token
+                                 issued at extract time; re-resolves
+                                 for a fresh provider token each hit)
   POST /api/jobs              — {url, formatId?, title?} -> queued job
   GET  /api/jobs/{id}         — job status + progress
   GET  /api/jobs/{id}/download — streams the finished job's file once
+
+Extraction providers: native yt-dlp first; when native fails,
+times out, or returns no usable formats, the OmegaTech
+resolver (krypt/omegatech.py) is tried as a fallback. The
+extract response carries "provider": "native" | "omegatech".
+OmegaTech media URLs are tokenized and expiring, so they are
+never returned to users — OmegaTech formats carry a
+/api/media/<token> downloadUrl instead, and downloads
+re-resolve for a fresh provider token each time.
 
 All limits come from krypt/config.py (environment variables).
 Abuse is bounded by the rate limits, request-size limits,
@@ -47,7 +60,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
 import re
+import secrets
+import shutil
+import tempfile
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -59,8 +76,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from . import __version__, config, jobs
-from .downloader import MAX_BYTES, cleanup_file, download_media
+from . import __version__, config, jobs, omegatech
+from .downloader import MAX_BYTES, cleanup_file, download_media, sanitize_filename
 
 # Make the app's own INFO logs visible. Uvicorn's logging config
 # leaves the root logger without a handler, so INFO from our
@@ -81,10 +98,13 @@ from .platforms import PLATFORMS, detect_platform, public_platforms
 from .selfping import start_self_ping
 from .tempstore import (
     purge_temp_dirs,
+    register_temp_dir,
     temp_dir_writable,
     temp_free_mb,
     unregister_temp_dir,
 )
+
+logger = logging.getLogger(__name__)
 
 STARTED_AT = time.time()
 
@@ -203,6 +223,45 @@ _active_lock = threading.Lock()
 _rate: dict[str, list[float]] = {}
 _background_tasks: set[asyncio.Task] = set()
 
+# ---------------------------------------------------------------------------
+# OmegaTech media tokens (GET /api/media/{token}).
+#
+# OmegaTech's media URLs are tokenized and may expire, so they
+# are never returned to users and never stored. At extract time,
+# each OmegaTech format gets a short-lived random token that
+# maps server-side to the (already validated) source URL +
+# format id + title/ext for the filename. The proxy endpoint
+# takes ONLY the token — it accepts no URL parameter, so it
+# cannot be used as an open proxy / SSRF vector. Tokens live
+# KRYPT_TEMP_TTL_SECONDS (900 s, same as temp files) and are
+# pruned by the janitor; a token may be used more than once
+# inside its lifetime (each hit re-resolves for a fresh
+# provider token and re-downloads the file).
+# ---------------------------------------------------------------------------
+_media_tokens: dict[str, dict] = {}
+
+
+def _issue_media_token(source_url: str, format_id: str, title: str,
+                       ext: str) -> str:
+    """Mint a 32-char hex token for one OmegaTech format."""
+    token = secrets.token_hex(16)
+    _media_tokens[token] = {
+        "source_url": source_url,
+        "format_id": format_id,
+        "title": title or "",
+        "ext": (ext or "mp4").lstrip(".").lower(),
+        "expires_at": time.monotonic() + config.KRYPT_TEMP_TTL_SECONDS,
+    }
+    return token
+
+
+def _prune_media_tokens() -> None:
+    now = time.monotonic()
+    expired = [t for t, rec in _media_tokens.items()
+               if rec["expires_at"] <= now]
+    for t in expired:
+        _media_tokens.pop(t, None)
+
 
 def _janitor() -> None:
     """Delete orphaned temp dirs and expired jobs. Runs forever in
@@ -220,6 +279,10 @@ def _janitor() -> None:
             pass
         try:
             _prune_rate_buckets()
+        except Exception:
+            pass
+        try:
+            _prune_media_tokens()
         except Exception:
             pass
 
@@ -457,12 +520,65 @@ def platforms(request: Request) -> dict:
 # Extract
 # ---------------------------------------------------------------------------
 
+def _omegatech_response(source_url: str, platform_id: str,
+                        result: dict) -> dict:
+    """Build the standard extract response from a normalized
+    OmegaTech result. Same shape as the native normalise()
+    output (platform, platformLabel, url, title, uploader,
+    duration, thumbnail, mediaType, items), plus "provider":
+    "omegatech". Each format carries a "downloadUrl" pointing
+    at this API's own /api/media/<token> proxy — the provider's
+    tokenized URL never appears (it is stripped here, and the
+    raw provider JSON is never returned). One item (the media
+    itself) with the provider's formats."""
+    platform = PLATFORMS[platform_id]
+    formats: list[dict] = []
+    for fmt in result["formats"]:
+        public = {k: fmt.get(k) for k in (
+            "id", "label", "ext", "type", "width", "height",
+            "filesize", "filesizeLabel")}
+        token = _issue_media_token(
+            source_url, fmt["id"], result.get("title") or "",
+            fmt.get("ext") or "mp4")
+        public["downloadUrl"] = f"/api/media/{token}"
+        formats.append(public)
+    if any(f["type"] == "video" for f in formats):
+        media_type = "video"
+    elif any(f["type"] == "audio" for f in formats):
+        media_type = "audio"
+    else:
+        media_type = "image"
+    title = result.get("title") or "Untitled media"
+    return {
+        "platform": platform_id,
+        "platformLabel": platform["label"],
+        "url": source_url,
+        "title": title,
+        "uploader": result.get("author"),
+        "duration": result.get("duration"),
+        "thumbnail": result.get("thumbnail"),
+        "mediaType": media_type,
+        "items": [{
+            "id": "0",
+            "title": title,
+            "thumbnail": result.get("thumbnail"),
+            "duration": result.get("duration"),
+            "mediaType": media_type,
+            "formats": formats,
+        }],
+        "provider": "omegatech",
+    }
+
+
 @app.post("/api/extract")
 async def extract(payload: ExtractRequest, request: Request):
     _check_rate(request, "extract", config.KRYPT_RATE_LIMIT_EXTRACT_PER_MIN)
     _, err = _validate_url(payload.url)
     if err is not None:
         return err
+    url = payload.url.strip()
+    platform = detect_platform(url)
+    short_url = url if len(url) <= 150 else url[:147] + "..."
 
     async def _extract_with_limit(url: str):
         # Semaphore + timeout bound the whole wait (queue + work),
@@ -472,21 +588,54 @@ async def extract(payload: ExtractRequest, request: Request):
         async with _extract_semaphore:
             return await extract_info(url)
 
+    # Provider selection: native yt-dlp first. Only when native
+    # fails, times out, or returns no usable formats is the
+    # OmegaTech fallback tried — the working platforms keep
+    # their native path untouched.
+    info = None
     try:
         info = await asyncio.wait_for(
-            _extract_with_limit(payload.url.strip()),
+            _extract_with_limit(url),
             timeout=config.KRYPT_EXTRACT_TIMEOUT_S,
         )
     except asyncio.TimeoutError:
-        return _error(504, "EXTRACT_TIMEOUT",
-                       "The platform took too long to respond. Try again.")
+        logger.info("extract provider=native url=%s outcome=timeout "
+                    "(falling back to omegatech)", short_url)
     except ExtractionError as exc:
-        return _error(502, exc.code, exc.message)
+        logger.info("extract provider=native url=%s outcome=failed "
+                    "code=%s (falling back to omegatech)",
+                    short_url, exc.code)
+    if info is not None:
+        try:
+            result = normalise(url, platform["id"], info)
+            result["provider"] = "native"
+            logger.info("extract provider=native url=%s outcome=ok "
+                        "formats=%d", short_url,
+                        sum(len(i["formats"]) for i in result["items"]))
+            return result
+        except ExtractionError as exc:
+            if exc.code != "NO_MEDIA_FOUND":
+                return _error(502, exc.code, exc.message)
+            logger.info("extract provider=native url=%s outcome=no-media "
+                        "(falling back to omegatech)", short_url)
+
     try:
-        platform = detect_platform(payload.url.strip())
-        return normalise(payload.url.strip(), platform["id"], info)
-    except ExtractionError as exc:
-        return _error(502, exc.code, exc.message)
+        omega = await asyncio.wait_for(
+            omegatech.resolve(url), timeout=70.0)
+    except asyncio.TimeoutError:
+        omega = None
+        logger.warning("extract provider=omegatech url=%s outcome=timeout",
+                       short_url)
+    if omega and omega.get("formats"):
+        logger.info("extract provider=omegatech url=%s outcome=ok "
+                    "engine=%s formats=%d", short_url,
+                    omega.get("engine"), len(omega["formats"]))
+        return _omegatech_response(url, platform["id"], omega)
+    # Both providers failed: one honest error, no provider
+    # internals exposed.
+    return _error(502, "EXTRACTION_FAILED",
+                   "Extraction is unavailable for this link right now. "
+                   "Both providers failed — try again later.")
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +689,86 @@ async def download(
         filename=filename,
         headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
     )
+
+
+# ---------------------------------------------------------------------------
+# OmegaTech media proxy — GET /api/media/{token}
+#
+# Serves one OmegaTech format through this API's own domain.
+# The token (issued at extract time) is the ONLY input: it maps
+# server-side to a source URL + format id that were already
+# validated at extract time. No raw provider URL and no source
+# URL is ever accepted here, so this cannot be used as an open
+# proxy. Each hit re-resolves the source URL (fresh provider
+# token — provider URLs expire) and streams the file, then
+# deletes the temp file after serving.
+# ---------------------------------------------------------------------------
+
+@app.get("/api/media/{token}")
+async def download_media_token(background: BackgroundTasks, token: str,
+                               request: Request):
+    _check_rate(request, "download", config.KRYPT_RATE_LIMIT_DOWNLOAD_PER_MIN)
+    rec = _media_tokens.get(token)
+    if rec is None or rec["expires_at"] <= time.monotonic():
+        if rec is not None:
+            _media_tokens.pop(token, None)
+        logger.info("media proxy token=%s outcome=miss (unknown/expired)",
+                    token[:12])
+        return _error(404, "MEDIA_NOT_FOUND",
+                       "That download link has expired. Extract the video "
+                       "again to get a fresh link.")
+    if not _acquire_slot():
+        return _busy_response()
+    try:
+        _check_disk_space()
+    except HTTPException as exc:
+        _release_slot()
+        raise exc
+    tmpdir = Path(tempfile.mkdtemp(prefix="krypt-dl-"))
+    register_temp_dir(tmpdir)
+
+    def _drop_tmpdir() -> None:
+        unregister_temp_dir(tmpdir)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    try:
+        try:
+            actual = await asyncio.wait_for(
+                omegatech.download_format(
+                    rec["source_url"], rec["format_id"],
+                    str(tmpdir / "media")),
+                timeout=config.KRYPT_DOWNLOAD_TIMEOUT_S,
+            )
+        except asyncio.TimeoutError:
+            _drop_tmpdir()
+            return _error(504, "DOWNLOAD_TIMEOUT",
+                           "The download took too long. Try a lower quality, "
+                           "or a shorter video.")
+        except ExtractionError as exc:
+            _drop_tmpdir()
+            return _error(502, exc.code, exc.message)
+        path = Path(actual)
+        size = path.stat().st_size
+        filename = sanitize_filename(
+            rec["title"], path.suffix.lstrip(".") or rec["ext"])
+        mime, _ = mimetypes.guess_type(filename)
+        logger.info("media proxy token=%s outcome=ok format=%s bytes=%d",
+                    token[:12], rec["format_id"], size)
+        background.add_task(cleanup_file, path)
+        return FileResponse(
+            path,
+            media_type=mime or "application/octet-stream",
+            filename=filename,
+            headers={"Content-Disposition":
+                     f'attachment; filename="{filename}"'},
+        )
+    except BaseException:
+        # Unexpected failure after the download started: never
+        # leave the temp dir behind.
+        _drop_tmpdir()
+        raise
+    finally:
+        _release_slot()
 
 
 # ---------------------------------------------------------------------------
