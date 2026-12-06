@@ -340,28 +340,31 @@ async def extract_info(url: str) -> dict:
     per-client chain, each attempt bounded by its own timeout
     (enforced by asyncio.wait_for, which kills the subprocess)
     so a hung client is abandoned quickly and the next client
-    gets its chance:
+    gets its chance. The chain is deliberately SHORT — two
+    attempts, 25 s total:
 
-      1. "web,android,ios" (combined, 20 s) — the fast path:
+      1. "web,android,ios" (combined, 15 s) — the fast path:
          yt-dlp falls through the three clients internally and
          usually succeeds in ~4 s.
       2. "android" (10 s) — the most reliable single client
          locally (succeeded for both test videos in ~2 s).
-      3. "ios" (10 s)
-      4. "tv" (10 s)
-      5. "web_embedded" (10 s)
-      6. "web_safari" (10 s)
-      7. "mweb" (10 s)
-      8. "tv_embedded" (10 s)
 
-    Worst case 20 + 10*7 = 90 s, exactly the
-    KRYPT_EXTRACT_TIMEOUT_S budget; the deadline check stops
-    the chain when the budget is spent. "web_music" is NOT in
-    the chain: it never succeeded locally and was the slowest
-    client (178 s to fail with yt-dlp defaults). Each attempt
-    also carries the fail-fast flags (--socket-timeout 10,
-    --retries 0, --force-ipv4 — see _extract_once), so a blocked
-    client fails in seconds rather than hanging. Every YouTube
+    Rationale: on Render every YouTube client hangs with no
+    output, so trying eight clients wasted ~65 s before the
+    OmegaTech fallback ever ran. Locally a working client
+    succeeds in 3–5 s and android succeeds in 2–3 s when web
+    is blocked, so these two attempts cover every case that
+    has ever worked. The later clients (ios, tv, web_embedded,
+    web_safari, mweb, tv_embedded) have never succeeded on
+    Render and are rarely needed locally — dropping them
+    shortens a YouTube extract from ~90–110 s to ~27–40 s
+    (native 25 s + OmegaTech resolve) without losing any
+    working path. "web_music" is NOT in the chain: it never
+    succeeded locally and was the slowest client (178 s to
+    fail with yt-dlp defaults). Each attempt also carries the
+    fail-fast flags (--socket-timeout 10, --retries 0,
+    --force-ipv4 — see _extract_once), so a blocked client
+    fails in seconds rather than hanging. Every YouTube
     attempt also carries --impersonate chrome (curl-cffi), so the
     request presents as a real Chrome browser instead of
     Python's default HTTP client — YouTube may be blocking on
@@ -391,10 +394,10 @@ async def extract_info(url: str) -> dict:
     # Player-client attempts (YouTube only — the extractor-args
     # are ignored by other extractors, so they get one attempt).
     # Each entry is (player_clients, per-attempt timeout in s).
+    # YouTube gets two attempts (25 s total); see the docstring
+    # for why the longer chain was dropped.
     attempts: list[tuple[str | None, float]] = (
-        [("web,android,ios", 20.0), ("android", 10.0), ("ios", 10.0),
-         ("tv", 10.0), ("web_embedded", 10.0), ("web_safari", 10.0),
-         ("mweb", 10.0), ("tv_embedded", 10.0)]
+        [("web,android,ios", 15.0), ("android", 10.0)]
         if platform["id"] == "youtube"
         else [(None, float(KRYPT_EXTRACT_TIMEOUT_S))]
     )
