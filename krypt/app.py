@@ -637,12 +637,15 @@ class _HardExtractError(Exception):
 
 
 # OmegaTech resolve budgets (seconds) in the extract endpoint.
-# First provider: 20 s — the resolver normally answers in 1–3 s
-# (YouTube 1.25 s, TikTok 2.7 s, X 2.9 s measured live), so 20 s
-# is ample and a hung resolve falls back to native promptly.
+# First provider: 30 s — the resolver normally answers in 1–3 s
+# (YouTube 1.25 s, TikTok 2.7 s, X 2.9 s measured live), but it
+# has been observed taking 19 s once and timing out at 20 s twice
+# (zoo + BBB, 6 Dec 2026 — both succeeded on immediate retry in
+# under 2 s), so 30 s gives a slow resolve room to finish while
+# a genuinely hung resolve still falls back to native promptly.
 # Fallback provider: 70 s (unchanged) — after native already
 # spent its budget, the fallback gets a generous window.
-_OMEGATECH_FIRST_TIMEOUT_S = 20.0
+_OMEGATECH_FIRST_TIMEOUT_S = 30.0
 _OMEGATECH_FALLBACK_TIMEOUT_S = 70.0
 
 
