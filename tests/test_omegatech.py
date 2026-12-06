@@ -173,14 +173,14 @@ def test_universal_youtube_shape():
     assert out["author"] == "Ranksify"
     assert out["duration"] == 55
     by_id = {f["id"]: f for f in out["formats"]}
-    assert set(by_id) == {"best", "audio"}
-    best = by_id["best"]
+    assert set(by_id) == {"omega-best", "omega-audio"}
+    best = by_id["omega-best"]
     assert best["type"] == "video" and best["ext"] == "mp4"
     assert best["label"] == "1080p" and best["height"] == 1080
     assert best["filesize"] == 14800000  # string size coerced to int
     assert best["filesizeLabel"] == "14.1 MB"
     assert best["provider_url"].startswith("https://ytdownloader.tech/")
-    audio = by_id["audio"]
+    audio = by_id["omega-audio"]
     assert audio["type"] == "audio" and audio["ext"] == "m4a"
     assert audio["label"] == "Audio (128 kbps)"  # label "m4a" is just the ext
     assert audio["filesize"] == 500000
@@ -197,27 +197,27 @@ def test_universal_tiktok_null_quality():
     assert out["platform"] == "TikTok"
     assert out["author"] is None and out["duration"] is None
     by_id = {f["id"]: f for f in out["formats"]}
-    assert set(by_id) == {"best", "audio"}
-    best = by_id["best"]
+    assert set(by_id) == {"omega-best", "omega-audio"}
+    best = by_id["omega-best"]
     assert best["type"] == "video" and best["ext"] == "mp4"
     assert best["label"] == "Best quality"
     assert best["width"] is None and best["height"] is None
     assert best["filesize"] is None and best["filesizeLabel"] is None
     assert "tiktokcdn" in best["provider_url"]
-    audio = by_id["audio"]
+    audio = by_id["omega-audio"]
     assert audio["type"] == "audio" and audio["ext"] == "mp3"
     assert audio["label"] == "Audio only (MP3)"
 
 
 def test_universal_image_only():
     """Pinterest universal payload with an image and no video:
-    one image format, id "best", type image."""
+    one image format, id "omega-best", type image."""
     out = _normalize_universal(UNIVERSAL_PINTEREST_IMAGE["data"])
     assert out is not None
     assert out["platform"] == "Pinterest"
     assert len(out["formats"]) == 1
     fmt = out["formats"][0]
-    assert fmt["id"] == "best" and fmt["type"] == "image"
+    assert fmt["id"] == "omega-best" and fmt["type"] == "image"
     assert fmt["ext"] == "jpg" and fmt["label"] == "Original quality"
     assert fmt["filesize"] == 400000
 
@@ -253,9 +253,9 @@ def test_alt_x_qualities():
     assert out is not None
     assert out["engine"] == "alt" and out["platform"] == "Twitter"
     by_id = {f["id"]: f for f in out["formats"]}
-    assert set(by_id) == {"best", "omega-HD-720x1280",
-                          "omega-SD-480x852", "audio"}
-    best = by_id["best"]
+    assert set(by_id) == {"omega-best", "omega-HD-720x1280",
+                          "omega-SD-480x852", "omega-audio"}
+    best = by_id["omega-best"]
     assert best["type"] == "video" and best["ext"] == "mp4"
     assert best["width"] == 720 and best["height"] == 1280
     assert best["filesize"] == 2000000
@@ -264,7 +264,7 @@ def test_alt_x_qualities():
     sd = by_id["omega-SD-480x852"]
     assert sd["width"] == 480 and sd["height"] == 852
     assert sd["filesize"] == 900000
-    audio = by_id["audio"]
+    audio = by_id["omega-audio"]
     assert audio["type"] == "audio" and audio["ext"] == "mp3"
 
 
@@ -274,10 +274,10 @@ def test_alt_single_video():
     out = _normalize_alt(ALT_SINGLE["data"])
     assert out is not None
     by_id = {f["id"]: f for f in out["formats"]}
-    assert set(by_id) == {"best", "audio"}
-    assert by_id["best"]["label"] == "Best quality"
-    assert by_id["best"]["provider_url"] == "https://example.com/v.mp4"
-    assert by_id["audio"]["provider_url"] == "https://example.com/a.mp3"
+    assert set(by_id) == {"omega-best", "omega-audio"}
+    assert by_id["omega-best"]["label"] == "Best quality"
+    assert by_id["omega-best"]["provider_url"] == "https://example.com/v.mp4"
+    assert by_id["omega-audio"]["provider_url"] == "https://example.com/a.mp3"
 
 
 def test_alt_no_media_returns_none():
@@ -407,7 +407,7 @@ def test_download_format_picks_exact_quality(monkeypatch, tmp_path):
     assert _pick_format(out["formats"], "best")["height"] == 1280
     assert _pick_format(out["formats"], "audio")["type"] == "audio"
     # Unknown id falls back to the best video.
-    assert _pick_format(out["formats"], "137")["id"] == "best"
+    assert _pick_format(out["formats"], "137")["id"] == "omega-best"
     # "audio" with no audio available returns None.
     video_only = [f for f in out["formats"] if f["type"] == "video"]
     assert _pick_format(video_only, "audio") is None
@@ -464,7 +464,7 @@ def test_extract_falls_back_to_omegatech(monkeypatch):
     assert d["uploader"] == "Ranksify" and d["duration"] == 55
     assert d["mediaType"] == "video"
     formats = d["items"][0]["formats"]
-    assert {f["id"] for f in formats} == {"best", "audio"}
+    assert {f["id"] for f in formats} == {"omega-best", "omega-audio"}
     for f in formats:
         assert f["downloadUrl"].startswith("/api/media/")
         assert len(f["downloadUrl"].split("/")[-1]) == 32
