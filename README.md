@@ -29,8 +29,9 @@ origins by default.
 | GET | `/api/health/live` | `{"live": true}` while the process responds. |
 | GET | `/api/health/ready` | `{"ready": true, "checks": {...}}` only when the worker can serve (yt-dlp, FFmpeg, writable temp dir, enough free disk); otherwise 503. Docker HEALTHCHECK uses this. |
 | GET | `/api/platforms` | Platform registry with verified availability. |
-| POST | `/api/extract` | `{"url"}` → structured media info (title, formats, qualities) without downloading. |
+| POST | `/api/extract` | `{"url"}` → structured media info (title, formats, qualities) without downloading. The response carries `"provider": "native" | "omegatech"` (see Fallback provider). |
 | GET | `/api/download` | `?url=&formatId=&title=&mode=download\|preview` — streams the chosen format synchronously (best MP4, a quality id, or `audio` → MP3). |
+| GET | `/api/media/{token}` | Serves one OmegaTech fallback format through this API's own domain. The token is issued at extract time (see Fallback provider); it maps server-side to a source URL + format and expires after 900 s. No URL parameter is accepted. |
 | POST | `/api/jobs` | `{"url", "formatId?", "title?"}` → `202 {"jobId", "status": "queued"}`. |
 | GET | `/api/jobs/{id}` | Job status + progress (0–100). |
 | GET | `/api/jobs/{id}/download` | Streams the finished job's file once, then deletes it (a later status check answers 404). |
@@ -40,6 +41,37 @@ with honest codes (`UNSUPPORTED_PLATFORM`, `INVALID_URL`,
 `PLATFORM_UNAVAILABLE`, `RATE_LIMITED`, `DISK_FULL`,
 `DOWNLOAD_TIMEOUT`, `JOB_NOT_FOUND`, `BODY_TOO_LARGE`, …).
 Failures never return fabricated results.
+
+## Fallback provider (OmegaTech)
+
+Native yt-dlp extraction is always tried first. When it fails,
+times out, or returns no usable formats, the API falls back to
+OmegaTech's public resolvers (`krypt/omegatech.py`): the
+universal resolver first, then the alternative resolver. This
+is what makes YouTube work from Render, where native extraction
+is blocked. The working platforms keep their native path.
+
+- The extract response reports which provider served it
+  (`"provider": "native" | "omegatech"`); nothing else about
+  the response shape changes.
+- OmegaTech formats use ids `best`, `audio`, and
+  `omega-<quality>` (e.g. `omega-1080p`, `omega-HD`); a job or
+  download with an `omega-` id goes straight to the fallback,
+  while `best`/`audio` try native first and fall back only if
+  native fails or hangs in extraction with no progress for
+  120 s. If both providers fail, the API returns the existing
+  `EXTRACTION_FAILED` error — no provider internals leak.
+- OmegaTech media URLs are tokenized and may expire, so they
+  are never returned to users and never reused: every download
+  re-resolves the source URL for a fresh provider URL, and
+  extract responses carry a `/api/media/<token>` downloadUrl
+  per OmegaTech format instead. The token maps server-side to
+  an already-validated source URL + format (900 s TTL); the
+  proxy accepts no URL parameter, so it cannot be used as an
+  open proxy.
+- No login, no API key, no cookies: the resolvers are public,
+  and provider failures (e.g. Vimeo, Reddit, Dailymotion,
+  which both resolvers refuse) are reported honestly.
 
 ## API landing page
 
