@@ -1,11 +1,12 @@
 """OmegaTech fallback extraction provider for KRYPT MEDIA API.
 
-When the native yt-dlp extraction fails, times out, or returns
-no usable formats, the API falls back to OmegaTech's public
-resolver endpoints (no auth, no key — the API stays public and
-keyless). OmegaTech is a SECONDARY provider only: native
-extraction is always tried first, and OmegaTech is only used
-when native cannot produce a result.
+The API tries one provider first per platform (see
+platforms.PREFERRED_PROVIDER, chosen by measured live
+timings) — OmegaTech first for YouTube, TikTok and X, native
+yt-dlp first for the rest — and the other provider when the
+first fails, times out, or returns no usable formats.
+OmegaTech's public resolver endpoints need no auth and no key,
+so the API stays public and keyless.
 
 Two resolvers, tried in order:
   1. Universal (primary): GET /api/download/all?action=resolve
