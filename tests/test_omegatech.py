@@ -801,6 +801,125 @@ def test_download_format_returns_path_and_actual_format(monkeypatch,
     assert "provider_url" not in actual
 
 
+def _two_quality_result():
+    """Resolve result with two video qualities (1080p + 360p),
+    mirroring the live Big Buck Bunny case: the resolver still
+    advertises 1080p, but the provider cannot serve that file."""
+    return {
+        "provider": "omegatech", "engine": "universal",
+        "platform": "YouTube", "title": "Big Buck Bunny",
+        "author": None, "thumbnail": None, "duration": 597,
+        "formats": [
+            {"id": "omega-1080p", "label": "1080p", "ext": "mp4",
+             "type": "video", "quality": "1080", "width": None,
+             "height": 1080, "filesize": 125600000,
+             "filesizeLabel": None,
+             "provider_url":
+                 "https://ytdownloader.tech/api/file?token=hd1080"},
+            {"id": "omega-360p", "label": "360p", "ext": "mp4",
+             "type": "video", "quality": "360", "width": None,
+             "height": 360, "filesize": 25326200,
+             "filesizeLabel": None,
+             "provider_url":
+                 "https://ytdownloader.tech/api/file?token=sd360"},
+        ],
+    }
+
+
+def _status_client(by_url):
+    """Fake httpx client whose stream returns the (status, body)
+    mapped for each provider URL."""
+    class _FakeResp:
+        def __init__(self, status, body):
+            self.status_code = status
+            self.headers = {"content-length": str(len(body))}
+            self._body = body
+
+        async def aiter_bytes(self, n):
+            yield self._body
+
+    class _FakeStream:
+        def __init__(self, resp):
+            self._resp = resp
+
+        async def __aenter__(self):
+            return self._resp
+
+        async def __aexit__(self, *a):
+            return False
+
+    class _FakeClient:
+        def stream(self, method, url, **kwargs):
+            status, body = by_url[url]
+            return _FakeStream(_FakeResp(status, body))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    return _FakeClient()
+
+
+def test_download_format_falls_back_when_selected_file_is_422(
+        monkeypatch, tmp_path):
+    """download_format: the selected 1080p file answers 422
+    (provider cannot serve it) -> the best alternative video
+    (360p) is downloaded once, and the returned actual format
+    is the alternative's — so the caller reports the
+    substitution. Mirrors the live Big Buck Bunny case."""
+    import krypt.omegatech as ot
+    from krypt.omegatech import quality_note
+
+    async def _fake_resolve(url, timeout=60.0):
+        return _two_quality_result()
+
+    by_url = {
+        "https://ytdownloader.tech/api/file?token=hd1080": (422, b""),
+        "https://ytdownloader.tech/api/file?token=sd360":
+            (200, FAKE_MP4),
+    }
+    monkeypatch.setattr(ot, "resolve", _fake_resolve)
+    monkeypatch.setattr(ot, "_httpx_client",
+                        lambda: _status_client(by_url))
+    path, actual = asyncio.run(ot.download_format(
+        YOUTUBE_SHORTS, "omega-1080p", str(tmp_path / "media")))
+    assert Path(path).read_bytes() == FAKE_MP4
+    assert actual is not None
+    assert actual["id"] == "omega-360p"
+    assert actual["label"] == "360p" and actual["quality"] == "360"
+    assert "provider_url" not in actual
+    # The substitution is reportable via quality_note.
+    note = quality_note("omega-1080p", actual)
+    assert note is not None and "1080p" in note and "360p" in note
+
+
+def test_download_format_fallback_failure_raises_original_error(
+        monkeypatch, tmp_path):
+    """download_format: the selected 1080p file answers 422 AND
+    the 360p fallback also fails (404) -> the error raised is
+    the ORIGINAL one for the requested 1080p format (status
+    422), not the fallback's (404)."""
+    import krypt.omegatech as ot
+
+    async def _fake_resolve(url, timeout=60.0):
+        return _two_quality_result()
+
+    by_url = {
+        "https://ytdownloader.tech/api/file?token=hd1080": (422, b""),
+        "https://ytdownloader.tech/api/file?token=sd360": (404, b""),
+    }
+    monkeypatch.setattr(ot, "resolve", _fake_resolve)
+    monkeypatch.setattr(ot, "_httpx_client",
+                        lambda: _status_client(by_url))
+    with pytest.raises(ExtractionError) as excinfo:
+        asyncio.run(ot.download_format(
+            YOUTUBE_SHORTS, "omega-1080p", str(tmp_path / "media")))
+    assert excinfo.value.code == "FORMAT_UNAVAILABLE"
+    assert getattr(excinfo.value, "status", None) == 422
+
+
 def test_media_proxy_single_use_and_quality_headers(monkeypatch):
     """A media token works exactly once: the first GET streams
     the file (with X-Krypt-Format / X-Krypt-Quality headers),
