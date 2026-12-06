@@ -449,17 +449,25 @@ def test_job_store_cap_evicts_oldest():
 
 def test_failed_download_leaves_no_temp_dir(monkeypatch):
     """Every CLI attempt fails (non-zero exit): download_media
-    must raise ExtractionError AND leave no temp dir behind."""
+    must raise ExtractionError AND leave no temp dir behind.
+    The OmegaTech fallback is stubbed to fail instantly so the
+    test stays offline (it would otherwise make a real
+    resolver call for the fake URL)."""
     import asyncio
     import tempfile
 
+    import krypt.omegatech as ot
     from krypt.downloader import download_media
     from krypt.extractor import ExtractionError
 
     async def _failing_cli(cmd, on_progress=None):
         return 1, "ERROR: [youtube] x: boom: no such video"
 
+    async def _failing_omega(source_url, format_id, dest_path):
+        raise ExtractionError("omega unavailable")
+
     monkeypatch.setattr("krypt.downloader._run_ytdlp_cli", _failing_cli)
+    monkeypatch.setattr(ot, "download_format", _failing_omega)
     before = set(Path(tempfile.gettempdir()).glob("krypt-dl-*"))
     try:
         asyncio.run(download_media(
