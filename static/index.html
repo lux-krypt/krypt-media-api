@@ -521,14 +521,25 @@
       log("✓ " + (exBody.title || "Media") + dur + " · " + fmtCount + " format" + (fmtCount === 1 ? "" : "s"));
       setStage(2, "done");
 
-      /* 2. Create a job (best quality). */
+      /* 2. Create a job (best quality). Use the best video
+         format's id from the extract response, not a hardcoded
+         "best": when the extract fell back to OmegaTech, the
+         format id is "omega-best", and using it routes the job
+         straight to OmegaTech so the selected quality is what
+         actually gets downloaded. */
       t0 = performance.now();
       setStage(3, "active");
       log("→ POST /api/jobs");
+      var bestFmtId = "best";
+      try {
+        var exFormats = (exBody && exBody.items && exBody.items[0] && exBody.items[0].formats) || [];
+        var vid = exFormats.find(function (f) { return f.type === "video"; });
+        if (vid && vid.id) bestFmtId = vid.id;
+      } catch (e) {}
       var jobRes = await fetch(ORIGIN + "/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: url, formatId: "best", title: "" })
+        body: JSON.stringify({ url: url, formatId: bestFmtId, title: "" })
       });
       var jobElapsed = ((performance.now() - t0) / 1000).toFixed(1);
       var jobBody = null;
